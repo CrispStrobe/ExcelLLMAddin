@@ -113,7 +113,9 @@ Public Function RunAgentLoop(instruction As String, Optional maxSteps As Long = 
                 Dim pa As Dictionary
                 Set pa = New Dictionary
                 pa("name") = fname
-                pa("args") = argsObj
+                ' argsObj is an object: without Set, VBA reads the Dictionary's default member
+                ' Item() with no key and raises error 449, "Argument not optional".
+                Set pa("args") = argsObj
                 pending.Add pa
                 result = "Queued " & fname & " for approval (not applied yet)."
             Else
@@ -135,8 +137,14 @@ ApplyPending:
             Set pd = pending(j)
             summary = summary & "- " & CStr(pd("name")) & "(" & Left$(ArgsPreview(pd("args")), 80) & ")" & vbLf
         Next j
-        If autoApply Or MsgBox("Apply these " & pending.Count & " change(s)?" & vbLf & vbLf & summary, _
-                  vbYesNo + vbQuestion, "LLM Agent") = vbYes Then
+        ' VBA's Or doesn't short-circuit: ask only when not auto-applying, or the prompt shows anyway.
+        Dim applyNow As Boolean
+        applyNow = autoApply
+        If Not applyNow Then
+            applyNow = (MsgBox("Apply these " & pending.Count & " change(s)?" & vbLf & vbLf & summary, _
+                        vbYesNo + vbQuestion, "LLM Agent") = vbYes)
+        End If
+        If applyNow Then
             For j = 1 To pending.Count
                 Set pd = pending(j)
                 Dim r As String
