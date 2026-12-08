@@ -97,6 +97,7 @@ Public Function RunAllTests(Optional ByVal showUI As Boolean = True) As Long
     ' --- MCP client (modMcp) ---
     Test_Mcp_ParseRpc
     Test_Mcp_ListTools
+    Test_Mcp_AgentNameCollisions
     Test_Mcp_CallTool
 
     ' --- validation guards ---
@@ -733,15 +734,64 @@ Private Sub Test_Mcp_ParseRpc()
 End Sub
 
 Private Sub Test_Mcp_ListTools()
-    InstallMock "{""jsonrpc"":""2.0"",""id"":2,""result"":{""tools"":[{""name"":""search"",""description"":""web search"",""inputSchema"":{""type"":""object"",""properties"":{""q"":{""type"":""string""}}}}]}}"
+    Dim mock As MockHttpClient
+    Set mock = InstallMock("Error: unexpected extra request")
+    mock.QueuePostResponse "{""jsonrpc"":""2.0"",""id"":1,""result"":{""protocolVersion"":""2024-11-05""}}"
+    mock.QueuePostResponse "{""jsonrpc"":""2.0"",""id"":2,""result"":{""tools"":[{""name"":""search"",""description"":""web search"",""inputSchema"":{""type"":""object"",""properties"":{""q"":{""type"":""string""}}}},{""name"":""fetch""},{""name"":""summarize""}]}}"
     Dim t As Collection
     Set t = McpListTools("https://mcp.example/rpc", "")
     If t Is Nothing Then
         AssertEqual "mcp/list tools", "search", "(nothing)"
     Else
-        AssertEqual "mcp/list tools count", "1", CStr(t.Count)
-        AssertEqual "mcp/list tool name", "search", CStr(t(1)("function")("name"))
+        AssertEqual "mcp/list tools count", "3", CStr(t.Count)
+        AssertEqual "mcp/list first tool name", "search", CStr(t(1)("function")("name"))
+        AssertEqual "mcp/list second tool name", "fetch", CStr(t(2)("function")("name"))
+        AssertEqual "mcp/list third tool name", "summarize", CStr(t(3)("function")("name"))
+        AssertEqual "mcp/missing description", "", CStr(t(2)("function")("description"))
+        AssertEqual "mcp/default schema type", "object", CStr(t(3)("function")("parameters")("type"))
     End If
+End Sub
+
+Private Sub Test_Mcp_AgentNameCollisions()
+    Dim mock As MockHttpClient, wb As Workbook, result As String
+    Dim savedMcpUrl As String
+    savedMcpUrl = modMcp.McpUrl
+    On Error GoTo Failed
+    modMcp.McpUrl = "https://mcp.example/rpc"
+    Set wb = Application.Workbooks.Add(xlWBATWorksheet)
+    wb.Worksheets(1).Name = "LocalOnly"
+    Set mock = InstallMock("Error: unexpected extra request")
+    mock.QueuePostResponse "{""jsonrpc"":""2.0"",""id"":1,""result"":{""protocolVersion"":""2024-11-05""}}"
+    mock.QueuePostResponse "{""jsonrpc"":""2.0"",""id"":2,""result"":{""tools"":[{""name"":""list_sheets""},{""name"":""search""},{""name"":""search"",""description"":""duplicate""}]}}"
+    mock.QueuePostResponse "{""choices"":[{""message"":{""role"":""assistant"",""content"":null,""tool_calls"":[{""id"":""r1"",""function"":{""name"":""list_sheets"",""arguments"":""{}""}}]}}]}"
+    mock.QueuePostResponse "{""choices"":[{""message"":{""role"":""assistant"",""content"":""done""}}]}"
+    result = RunAgentLoop("list local sheets", 3, "openai", "test-model", True)
+    AssertEqual "mcp/collision does not make remote call", "4", CStr(mock.CallCount)
+    AssertTrue "mcp/builtin list_sheets still runs locally", (InStr(result, "Sheets: LocalOnly") > 0)
+
+    Dim body As Object, tools As Object, i As Long
+    Dim builtins As Long, remotes As Long
+    Set body = JsonConverter.ParseJson(mock.LastBody)
+    Set tools = body("tools")
+    For i = 1 To tools.Count
+        Select Case CStr(tools(i)("function")("name"))
+            Case "list_sheets": builtins = builtins + 1
+            Case "search": remotes = remotes + 1
+        End Select
+    Next i
+    AssertEqual "mcp/builtin schema appears once", "1", CStr(builtins)
+    AssertEqual "mcp/remote schema appears once", "1", CStr(remotes)
+    GoTo Cleanup
+
+Failed:
+    RecordResult "mcp/collision runtime error", False, CStr(Err.Number) & ": " & Err.Description
+    Resume Cleanup
+
+Cleanup:
+    On Error GoTo 0
+    modMcp.McpUrl = savedMcpUrl
+    modHttp.ResetHttpClient
+    If Not wb Is Nothing Then wb.Close SaveChanges:=False
 End Sub
 
 Private Sub Test_Mcp_CallTool()
