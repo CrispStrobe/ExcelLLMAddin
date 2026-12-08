@@ -263,18 +263,18 @@ Private Sub ConfigureOllama()
     Dim suggestedModel As String
     
     ollamaURL = OLLAMA_BASE_URL
-    If ollamaURL = "" Then ollamaURL = "http://localhost:11434"
+    If ollamaURL = "" Then ollamaURL = DefaultBaseURL("ollama")
     
     ' Get Ollama URL using regular InputBox
     response = InputBox( _
         "Enter Ollama server URL:" & vbCrLf & vbCrLf & _
-        "Default: http://localhost:11434" & vbCrLf & vbCrLf & _
+        "Default: " & DefaultBaseURL("ollama") & vbCrLf & vbCrLf & _
         "Press OK to use default, or enter custom URL:", _
         "Ollama Configuration", _
         ollamaURL)
     
     If response = "" Then
-        ollamaURL = "http://localhost:11434"
+        ollamaURL = DefaultBaseURL("ollama")
     Else
         ollamaURL = response
     End If
@@ -333,19 +333,19 @@ Private Sub ConfigureProvider(providerKey As String, providerName As String)
     ' Set default URL if empty
     Select Case providerKey
         Case "openai"
-            If defaultURL = "" Then defaultURL = "https://api.openai.com/v1"
+            If defaultURL = "" Then defaultURL = DefaultBaseURL("openai")
             suggestedModel = "gpt-4o-mini"
         Case "mistral"
-            If defaultURL = "" Then defaultURL = "https://api.mistral.ai/v1"
+            If defaultURL = "" Then defaultURL = DefaultBaseURL("mistral")
             suggestedModel = "mistral-small-latest"
         Case "nebius"
-            If defaultURL = "" Then defaultURL = "https://api.studio.nebius.com/v1"
+            If defaultURL = "" Then defaultURL = DefaultBaseURL("nebius")
             suggestedModel = "meta-llama/Llama-3.3-70B-Instruct"
         Case "scaleway"
-            If defaultURL = "" Then defaultURL = "https://api.scaleway.ai/v1"
+            If defaultURL = "" Then defaultURL = DefaultBaseURL("scaleway")
             suggestedModel = "llama-3.3-70b-instruct"
         Case "openrouter"
-            If defaultURL = "" Then defaultURL = "https://openrouter.ai/api/v1"
+            If defaultURL = "" Then defaultURL = DefaultBaseURL("openrouter")
             suggestedModel = "meta-llama/llama-3.3-70b-instruct"
     End Select
     

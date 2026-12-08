@@ -1,5 +1,5 @@
 {
-  "$comment": "Single source of truth for LLM provider specs across all editions. Edit here, then run `npm run gen:providers` (in officejs/) to regenerate the TS catalog and the proxy worker's table. The VBA edition is checked against this file by providers.gen.test.ts. Fields: id, label, defaultBaseUrl, requiresKey, style (openai|ollama), browserFriendly (CORS-callable direct from a browser), keyEnv (proxy env var holding the API key; null if none).",
+  "$comment": "Single source of truth for LLM provider specs across all editions. Edit here, then run `npm run gen:providers` (in officejs/) to regenerate the TS catalog, the proxy worker's table and the VBA DefaultBaseURL function in modConfig.bas; providers.gen.test.ts fails CI if any is stale. Fields: id, label, defaultBaseUrl, requiresKey, style (openai|ollama), browserFriendly (CORS-callable direct from a browser), keyEnv (proxy env var holding the API key; null if none).",
   "providers": [
     { "id": "openai", "label": "OpenAI", "defaultBaseUrl": "https://api.openai.com/v1", "requiresKey": true, "style": "openai", "browserFriendly": false, "keyEnv": "OPENAI_API_KEY" },
     { "id": "mistral", "label": "Mistral", "defaultBaseUrl": "https://api.mistral.ai/v1", "requiresKey": true, "style": "openai", "browserFriendly": false, "keyEnv": "MISTRAL_API_KEY" },

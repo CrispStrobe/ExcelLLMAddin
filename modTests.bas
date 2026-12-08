@@ -46,6 +46,7 @@ Public Function RunAllTests(Optional ByVal showUI As Boolean = True) As Long
     ' --- request building ---
     Test_BuildBody_RoundTrip
     Test_Endpoints
+    Test_Config_DefaultBaseURL
 
     ' --- response parsing via prompt() ---
     Test_Prompt_Ollama
@@ -212,6 +213,16 @@ Private Sub Test_Endpoints()
     prompt "x", "openai", "gpt-4o-mini"
     AssertTrue "endpoint/openai uses /chat/completions", (InStr(mock.LastUrl, "/chat/completions") > 0)
     AssertEqual "endpoint/openai sends bearer key", "sk-test", mock.LastApiKey
+End Sub
+
+Private Sub Test_Config_DefaultBaseURL()
+    ' DefaultBaseURL is generated from shared/providers.json; GetBaseURL falls
+    ' back to it for every provider without a user-configurable URL.
+    AssertEqual "config/default url openai", "https://api.openai.com/v1", DefaultBaseURL("openai")
+    AssertEqual "config/default url case + space insensitive", "https://api.groq.com/openai/v1", DefaultBaseURL(" Groq ")
+    AssertEqual "config/default url unknown is empty", "", DefaultBaseURL("no-such-provider")
+    AssertEqual "config/GetBaseURL extra provider", "https://router.requesty.ai/v1", GetBaseURL("requesty")
+    AssertEqual "config/GetBaseURL unknown is empty", "", GetBaseURL("no-such-provider")
 End Sub
 
 ' ---- response parsing -------------------------------------------------------

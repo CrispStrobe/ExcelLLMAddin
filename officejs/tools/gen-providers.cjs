@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Generate the per-edition provider tables from the single source of truth
-// (shared/providers.json), so the TS catalog, the proxy worker, and (via a guard
-// test) the VBA add-in can't silently drift apart.
+// (shared/providers.json), so the TS catalog, the proxy worker and the VBA add-in
+// (DefaultBaseURL in modConfig.bas) can't silently drift apart.
 //
 //   node tools/gen-providers.cjs         # rewrite generated files
 //   node tools/gen-providers.cjs --check # exit 1 if they are out of date (CI)
@@ -17,10 +17,13 @@ const PATHS = {
   source: path.join(ROOT, "shared", "providers.json"),
   ts: path.join(ROOT, "officejs", "src", "core", "providers.generated.ts"),
   worker: path.join(ROOT, "officejs", "proxy", "worker.js"),
+  vba: path.join(ROOT, "modConfig.bas"),
 };
 
 const WORKER_BEGIN = "  // <providers:generated>";
 const WORKER_END = "  // </providers:generated>";
+const VBA_BEGIN = "' <providers:generated>";
+const VBA_END = "' </providers:generated>";
 
 function loadProviders(file = PATHS.source) {
   return JSON.parse(fs.readFileSync(file, "utf8")).providers;
@@ -61,16 +64,52 @@ function buildWorkerBlock(providers) {
     .join("\n");
 }
 
+/** VBA string literal: double quotes are escaped by doubling. */
+function vq(s) {
+  if (/[\r\n]/.test(s)) throw new Error(`newline in VBA literal: ${s}`);
+  return `"${s.replace(/"/g, '""')}"`;
+}
+
+/** The VBA DefaultBaseURL function that lives between the markers in modConfig.bas. */
+function buildVbaBlock(providers) {
+  const cases = providers
+    .map((p) => `        Case ${vq(p.id)}: DefaultBaseURL = ${vq(p.defaultBaseUrl)}`)
+    .join("\n");
+  return (
+    "' AUTO-GENERATED from shared/providers.json by officejs/tools/gen-providers.cjs.\n" +
+    "' Do not edit by hand: run `npm run gen:providers` in officejs/ to regenerate.\n" +
+    "' Canonical default base URL per provider id (\"\" if unknown).\n" +
+    "Public Function DefaultBaseURL(ByVal provider As String) As String\n" +
+    "    Select Case LCase$(Trim$(provider))\n" +
+    cases +
+    "\n        Case Else: DefaultBaseURL = \"\"\n" +
+    "    End Select\n" +
+    "End Function"
+  );
+}
+
+/** Splice a freshly-built block between two marker lines of a source file. */
+function applyBlock(src, block, beginMarker, endMarker, label) {
+  const begin = src.indexOf(beginMarker);
+  const end = src.indexOf(endMarker);
+  if (begin === -1 || end === -1 || end < begin) {
+    throw new Error(`${label} is missing the <providers:generated> markers`);
+  }
+  const before = src.slice(0, begin + beginMarker.length);
+  const after = src.slice(end);
+  return `${before}\n${block}\n${after}`;
+}
+
 /** Splice a freshly-built block between the markers in the worker source. */
 function applyWorkerBlock(workerSrc, block) {
-  const begin = workerSrc.indexOf(WORKER_BEGIN);
-  const end = workerSrc.indexOf(WORKER_END);
-  if (begin === -1 || end === -1 || end < begin) {
-    throw new Error("worker.js is missing the <providers:generated> markers");
-  }
-  const before = workerSrc.slice(0, begin + WORKER_BEGIN.length);
-  const after = workerSrc.slice(end);
-  return `${before}\n${block}\n${after}`;
+  return applyBlock(workerSrc, block, WORKER_BEGIN, WORKER_END, "worker.js");
+}
+
+/** Splice the VBA block into modConfig.bas, keeping that file's line endings. */
+function applyVbaBlock(vbaSrc, block) {
+  const eol = vbaSrc.includes("\r\n") ? "\r\n" : "\n";
+  const lf = vbaSrc.replace(/\r\n/g, "\n");
+  return applyBlock(lf, block, VBA_BEGIN, VBA_END, "modConfig.bas").replace(/\n/g, eol);
 }
 
 function q(s) {
@@ -82,15 +121,17 @@ function computeOutputs() {
   const ts = buildProvidersTs(providers);
   const workerSrc = fs.readFileSync(PATHS.worker, "utf8");
   const worker = applyWorkerBlock(workerSrc, buildWorkerBlock(providers));
-  return { ts, worker };
+  const vba = applyVbaBlock(fs.readFileSync(PATHS.vba, "utf8"), buildVbaBlock(providers));
+  return { ts, worker, vba };
 }
 
 function main() {
   const check = process.argv.includes("--check");
-  const { ts, worker } = computeOutputs();
+  const { ts, worker, vba } = computeOutputs();
   const targets = [
     { file: PATHS.ts, next: ts },
     { file: PATHS.worker, next: worker },
+    { file: PATHS.vba, next: vba },
   ];
   let stale = false;
   for (const t of targets) {
@@ -108,6 +149,9 @@ function main() {
   if (!check && !stale) console.log("Provider tables already up to date.");
 }
 
-module.exports = { loadProviders, buildProvidersTs, buildWorkerBlock, applyWorkerBlock, computeOutputs, PATHS };
+module.exports = {
+  loadProviders, buildProvidersTs, buildWorkerBlock, applyWorkerBlock,
+  buildVbaBlock, applyVbaBlock, computeOutputs, PATHS,
+};
 
 if (require.main === module) main();

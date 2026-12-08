@@ -43,24 +43,15 @@ describe("VBA edition agrees with the source", () => {
   const modConfig = read(path.join(ROOT, "modConfig.bas"));
   const modMenu = read(path.join(ROOT, "modMenu.bas"));
 
-  test("every provider's base URL appears verbatim in modConfig.bas GetBaseURL/InitializeDefaults", () => {
-    // Ollama's URL is user-configurable in VBA, so only assert the fixed ones.
-    for (const p of providers) {
-      if (p.id === "ollama") continue;
-      expect(modConfig.includes(p.defaultBaseUrl)).toBe(true);
-    }
+  test("committed modConfig.bas DefaultBaseURL block is up to date", () => {
+    expect(modConfig).toBe(gen.computeOutputs().vba);
   });
 
-  test("modMenu.bas suggests only canonical provider base URLs", () => {
-    // The menu suggests default URLs. Match any URL that mentions a provider's
-    // id token (e.g. "nebius") and require it to equal the canonical URL — so a
-    // .ai↔.com host swap is caught even though the host itself changed.
-    const urls = modMenu.match(/https?:\/\/[^"'\s]+/g) || [];
-    for (const p of providers) {
-      if (p.id === "ollama") continue;
-      for (const u of urls) {
-        if (u.includes(p.id)) expect(u).toBe(p.defaultBaseUrl);
-      }
-    }
+  test("modConfig.bas and modMenu.bas hold no hand-written provider URLs", () => {
+    // Every URL lives in the generated DefaultBaseURL block; the rest of the
+    // VBA calls it. A literal outside the block would drift silently again.
+    const outside = modConfig.replace(/' <providers:generated>[\s\S]*' <\/providers:generated>/, "");
+    expect(outside).not.toMatch(/https?:\/\//);
+    expect(modMenu).not.toMatch(/https?:\/\//);
   });
 });

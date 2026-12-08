@@ -68,24 +68,24 @@ The VBA edition was edited but **not built or run** (no Excel on this host). Do 
 - `modConfig.bas`, `modMenu.bas` — Nebius base URL `…nebius.ai` → `…nebius.com`.
 - `modTests.bas` — `Test_Task_EmbedBatch` added and registered in the run list.
 
-## Parked follow-up (optional, deliberately not done)
+## VBA provider URLs are generated (done 2026-12-08)
 
-VBA provider base URLs are currently **guarded** against drift (the jest test
-`officejs/src/core/__tests__/providers.gen.test.ts` fails CI if `modConfig.bas` /
-`modMenu.bas` disagree with `shared/providers.json`) but **not generated**. Fully
-generating them (marker-delimited blocks in `modConfig.bas`, emitted by
-`officejs/tools/gen-providers.cjs`) would finish the de-dup story. Left out because
-it's an invasive edit to hand-tuned VBA that can't be validated without Excel — do
-it on Windows if desired, then re-run `Build-Addin.ps1` + `Run-Tests.ps1`.
+`DefaultBaseURL(provider)` in `modConfig.bas` sits between
+`' <providers:generated>` markers and is emitted by
+`officejs/tools/gen-providers.cjs`; `InitializeDefaults`, `GetBaseURL` and the
+`modMenu.bas` configure dialogs call it instead of holding URL literals. Jest
+fails if the block is stale or a URL literal reappears outside it. Covered by
+`Test_Config_DefaultBaseURL` in `modTests.bas`; still needs a native Excel run
+(see [PLAN.md](PLAN.md)).
 
 ## Single source of truth for providers
 
 Edit **`shared/providers.json`** only, then regenerate the Office.js tables:
 
 ```bash
-cd officejs && npm run gen:providers   # rewrites src/core/providers.generated.ts + proxy/worker.js block
+cd officejs && npm run gen:providers   # rewrites providers.generated.ts, the proxy/worker.js block and DefaultBaseURL in modConfig.bas
 ```
 
 `src/core/providers.ts` keeps the types/endpoint helpers and re-exports the
-generated `PROVIDERS`. The VBA edition reads the same list conceptually but its
-strings are hand-maintained (see the parked follow-up).
+generated `PROVIDERS`. The VBA edition gets the generated `DefaultBaseURL` in
+`modConfig.bas` (see above).

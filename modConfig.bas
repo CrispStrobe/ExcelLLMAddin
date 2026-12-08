@@ -274,12 +274,12 @@ Public Sub InitializeDefaults()
     If DEBUG_MODE Then Debug.Print "[Config] --- InitializeDefaults ---"
     
     ' URLs - ALWAYS set
-    OPENAI_URL = "https://api.openai.com/v1"
-    MISTRAL_URL = "https://api.mistral.ai/v1"
-    NEBIUS_URL = "https://api.studio.nebius.com/v1"
-    SCALEWAY_URL = "https://api.scaleway.ai/v1"
-    OPENROUTER_URL = "https://openrouter.ai/api/v1"
-    OLLAMA_BASE_URL = "http://localhost:11434"
+    OPENAI_URL = DefaultBaseURL("openai")
+    MISTRAL_URL = DefaultBaseURL("mistral")
+    NEBIUS_URL = DefaultBaseURL("nebius")
+    SCALEWAY_URL = DefaultBaseURL("scaleway")
+    OPENROUTER_URL = DefaultBaseURL("openrouter")
+    OLLAMA_BASE_URL = DefaultBaseURL("ollama")
     
     ' Provider/Model - only if empty
     If CurrentProvider = "" Then CurrentProvider = "ollama"
@@ -324,14 +324,31 @@ Public Function GetBaseURL(provider As String) As String
         Case "scaleway": GetBaseURL = SCALEWAY_URL
         Case "openrouter": GetBaseURL = OPENROUTER_URL
         Case "ollama": GetBaseURL = OLLAMA_BASE_URL
-        ' Extra OpenAI-compatible cloud providers (fixed base URLs).
-        Case "groq": GetBaseURL = "https://api.groq.com/openai/v1"
-        Case "together": GetBaseURL = "https://api.together.xyz/v1"
-        Case "cerebras": GetBaseURL = "https://api.cerebras.ai/v1"
-        Case "gemini": GetBaseURL = "https://generativelanguage.googleapis.com/v1beta/openai"
-        Case "cohere": GetBaseURL = "https://api.cohere.ai/compatibility/v1"
-        Case "huggingface": GetBaseURL = "https://router.huggingface.co/v1"
-        Case "requesty": GetBaseURL = "https://router.requesty.ai/v1"
-        Case Else: GetBaseURL = ""
+        ' Every other provider uses its fixed canonical base URL ("" if unknown).
+        Case Else: GetBaseURL = DefaultBaseURL(provider)
     End Select
 End Function
+
+' <providers:generated>
+' AUTO-GENERATED from shared/providers.json by officejs/tools/gen-providers.cjs.
+' Do not edit by hand: run `npm run gen:providers` in officejs/ to regenerate.
+' Canonical default base URL per provider id ("" if unknown).
+Public Function DefaultBaseURL(ByVal provider As String) As String
+    Select Case LCase$(Trim$(provider))
+        Case "openai": DefaultBaseURL = "https://api.openai.com/v1"
+        Case "mistral": DefaultBaseURL = "https://api.mistral.ai/v1"
+        Case "nebius": DefaultBaseURL = "https://api.studio.nebius.com/v1"
+        Case "scaleway": DefaultBaseURL = "https://api.scaleway.ai/v1"
+        Case "openrouter": DefaultBaseURL = "https://openrouter.ai/api/v1"
+        Case "groq": DefaultBaseURL = "https://api.groq.com/openai/v1"
+        Case "together": DefaultBaseURL = "https://api.together.xyz/v1"
+        Case "cerebras": DefaultBaseURL = "https://api.cerebras.ai/v1"
+        Case "gemini": DefaultBaseURL = "https://generativelanguage.googleapis.com/v1beta/openai"
+        Case "cohere": DefaultBaseURL = "https://api.cohere.ai/compatibility/v1"
+        Case "huggingface": DefaultBaseURL = "https://router.huggingface.co/v1"
+        Case "requesty": DefaultBaseURL = "https://router.requesty.ai/v1"
+        Case "ollama": DefaultBaseURL = "http://localhost:11434"
+        Case Else: DefaultBaseURL = ""
+    End Select
+End Function
+' </providers:generated>
