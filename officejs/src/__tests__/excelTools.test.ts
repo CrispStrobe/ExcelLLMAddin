@@ -174,6 +174,28 @@ describe("executeExcelTool", () => {
     expect(captured.resized).toHaveLength(0);
   });
 
+  test.each([
+    { values: [[1], [2, 3]], error: /rectangular/ },
+    { values: [[1, 2], 3], error: /rectangular/ },
+    { values: [1, [2]], error: /scalar/ },
+    { values: [[{ unexpected: true }]], error: /scalar/ },
+    { values: [[Infinity]], error: /scalar/ },
+    { values: undefined, error: /scalar/ },
+  ])("rejects malformed range values before opening Excel: $values", async ({ values, error }) => {
+    installExcel();
+    const run = jest.spyOn((global as any).Excel, "run");
+    await expect(executeExcelTool("write_range", { address: "A1", values })).rejects.toThrow(error);
+    expect(run).not.toHaveBeenCalled();
+    expect(captured.ranges).toHaveLength(0);
+  });
+
+  test("empty matrices are no-ops without an Excel context", async () => {
+    installExcel();
+    const run = jest.spyOn((global as any).Excel, "run");
+    expect(await executeExcelTool("write_range", { address: "A1", values: [[], []] })).toBe("No values to write.");
+    expect(run).not.toHaveBeenCalled();
+  });
+
   test("write_formula fills a formula matrix over the target range", async () => {
     installExcel({ rangeDims: { "C1:C3": [3, 1] } });
     const out = await executeExcelTool("write_formula", { address: "C1:C3", formula: "=A1*B1" });

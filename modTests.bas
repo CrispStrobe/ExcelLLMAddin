@@ -91,10 +91,13 @@ Public Function RunAllTests(Optional ByVal showUI As Boolean = True) As Long
     Test_Agent_HexBool
     Test_Agent_ChatWithTools
     Test_Agent_QueueWrites
+    Test_Agent_NativeOllama
+    Test_Agent_RejectMalformedCalls
 
     ' --- MCP client (modMcp) ---
     Test_Mcp_ParseRpc
     Test_Mcp_ListTools
+    Test_Mcp_AgentNameCollisions
     Test_Mcp_CallTool
 
     ' --- validation guards ---
@@ -643,6 +646,85 @@ Cleanup:
     If Not wb Is Nothing Then wb.Close SaveChanges:=False
 End Sub
 
+' Native Ollama uses message/tool_name, not choices/tool_call_id.
+Private Sub Test_Agent_NativeOllama()
+    Dim wb As Workbook, ws As Worksheet
+    Dim mock As MockHttpClient, result As String
+    Dim savedMcpUrl As String
+    savedMcpUrl = modMcp.McpUrl
+    On Error GoTo Failed
+    modMcp.McpUrl = ""
+    Set wb = Application.Workbooks.Add(xlWBATWorksheet)
+    Set ws = wb.Worksheets(1)
+    ws.Activate
+
+    Set mock = InstallMock("Error: unexpected extra request")
+    mock.QueuePostResponse "{""message"":{""role"":""assistant"",""content"":"""",""thinking"":""plan"",""tool_calls"":[{""function"":{""index"":0,""name"":""write_range"",""arguments"":{""address"":""A1"",""values"":[[13]]}}},{""function"":{""index"":1,""name"":""write_formula"",""arguments"":{""address"":""B1"",""formula"":""=A1*2""}}}]},""done"":true}"
+    mock.QueuePostResponse "{""message"":{""role"":""assistant"",""content"":""done""},""done"":true}"
+    result = RunAgentLoop("native tool calls", 3, "ollama", "test-model", True)
+    AssertEqual "agent/ollama turns", "2", CStr(mock.CallCount)
+    AssertTrue "agent/ollama native endpoint", (InStr(mock.LastUrl, "/api/chat") > 0)
+    AssertEqual "agent/ollama writes cell", "13", CStr(ws.Range("A1").Value2)
+    AssertEqual "agent/ollama writes formula", "=A1*2", CStr(ws.Range("B1").Formula)
+    AssertTrue "agent/ollama final text", (InStr(result, "done") > 0)
+
+    Dim body As Object, msgs As Object
+    Set body = JsonConverter.ParseJson(mock.LastBody)
+    AssertTrue "agent/ollama disables streaming", Not CBool(body("stream"))
+    AssertTrue "agent/ollama omits tool_choice", Not body.Exists("tool_choice")
+    Set msgs = body("messages")
+    AssertEqual "agent/ollama assistant message preserved", "plan", CStr(msgs(3)("thinking"))
+    AssertEqual "agent/ollama first tool_name", "write_range", CStr(msgs(4)("tool_name"))
+    AssertEqual "agent/ollama second tool_name", "write_formula", CStr(msgs(5)("tool_name"))
+    AssertTrue "agent/ollama no tool_call_id", Not msgs(4).Exists("tool_call_id")
+    GoTo Cleanup
+
+Failed:
+    RecordResult "agent/ollama runtime error", False, CStr(Err.Number) & ": " & Err.Description
+    Resume Cleanup
+
+Cleanup:
+    On Error GoTo 0
+    modMcp.McpUrl = savedMcpUrl
+    modHttp.ResetHttpClient
+    If Not wb Is Nothing Then wb.Close SaveChanges:=False
+End Sub
+
+Private Sub Test_Agent_RejectMalformedCalls()
+    Dim savedMcpUrl As String, mock As MockHttpClient, result As String
+    savedMcpUrl = modMcp.McpUrl
+    On Error GoTo Failed
+    modMcp.McpUrl = ""
+    Set mock = InstallMock("Error: unexpected extra request")
+    mock.QueuePostResponse "{""choices"":[{""message"":{""role"":""assistant"",""content"":null,""tool_calls"":[{""id"":""bad"",""function"":{""name"":""write_range"",""arguments"":""not json""}},{""id"":""bad2"",""function"":{""name"":""write_range"",""arguments"":[]}},{""id"":""unknown"",""function"":{""name"":""unknown_tool"",""arguments"":{}}}]}}]}"
+    mock.QueuePostResponse "{""choices"":[{""message"":{""role"":""assistant"",""content"":""recovered""}}]}"
+    result = RunAgentLoop("reject malformed calls", 3, "openai", "test-model", True)
+    AssertEqual "agent/invalid args still permit recovery", "2", CStr(mock.CallCount)
+    AssertTrue "agent/invalid JSON rejected", (InStr(result, "Error: Tool arguments must be a JSON object.") > 0)
+    AssertTrue "agent/unlisted tool rejected", (InStr(result, "Error: Unknown tool: unknown_tool") > 0)
+    AssertTrue "agent/invalid writes not queued", (InStr(result, "Queued write_range") = 0)
+    AssertTrue "agent/invalid writes not applied", (InStr(result, "applied write_range") = 0)
+
+    Dim msgs As New Collection, assistant As Object
+    msgs.Add MsgDict("user", "test")
+    InstallMock "{}"
+    Set assistant = ChatWithTools(msgs, GetAgentTools(), "openai", "test-model")
+    AssertTrue "agent/missing assistant rejected", (assistant Is Nothing)
+    InstallMock "{""message"":{""role"":""assistant"",""tool_calls"":{}}}"
+    Set assistant = ChatWithTools(msgs, GetAgentTools(), "ollama", "test-model")
+    AssertTrue "agent/invalid native tool_calls rejected", (assistant Is Nothing)
+    GoTo Cleanup
+
+Failed:
+    RecordResult "agent/invalid calls runtime error", False, CStr(Err.Number) & ": " & Err.Description
+    Resume Cleanup
+
+Cleanup:
+    On Error GoTo 0
+    modMcp.McpUrl = savedMcpUrl
+    modHttp.ResetHttpClient
+End Sub
+
 Private Sub Test_Mcp_ParseRpc()
     Dim m As Object
     Set m = ParseRpcResult("{""jsonrpc"":""2.0"",""id"":5,""result"":{""x"":1}}", 5)
@@ -652,15 +734,64 @@ Private Sub Test_Mcp_ParseRpc()
 End Sub
 
 Private Sub Test_Mcp_ListTools()
-    InstallMock "{""jsonrpc"":""2.0"",""id"":2,""result"":{""tools"":[{""name"":""search"",""description"":""web search"",""inputSchema"":{""type"":""object"",""properties"":{""q"":{""type"":""string""}}}}]}}"
+    Dim mock As MockHttpClient
+    Set mock = InstallMock("Error: unexpected extra request")
+    mock.QueuePostResponse "{""jsonrpc"":""2.0"",""id"":1,""result"":{""protocolVersion"":""2024-11-05""}}"
+    mock.QueuePostResponse "{""jsonrpc"":""2.0"",""id"":2,""result"":{""tools"":[{""name"":""search"",""description"":""web search"",""inputSchema"":{""type"":""object"",""properties"":{""q"":{""type"":""string""}}}},{""name"":""fetch""},{""name"":""summarize""}]}}"
     Dim t As Collection
     Set t = McpListTools("https://mcp.example/rpc", "")
     If t Is Nothing Then
         AssertEqual "mcp/list tools", "search", "(nothing)"
     Else
-        AssertEqual "mcp/list tools count", "1", CStr(t.Count)
-        AssertEqual "mcp/list tool name", "search", CStr(t(1)("function")("name"))
+        AssertEqual "mcp/list tools count", "3", CStr(t.Count)
+        AssertEqual "mcp/list first tool name", "search", CStr(t(1)("function")("name"))
+        AssertEqual "mcp/list second tool name", "fetch", CStr(t(2)("function")("name"))
+        AssertEqual "mcp/list third tool name", "summarize", CStr(t(3)("function")("name"))
+        AssertEqual "mcp/missing description", "", CStr(t(2)("function")("description"))
+        AssertEqual "mcp/default schema type", "object", CStr(t(3)("function")("parameters")("type"))
     End If
+End Sub
+
+Private Sub Test_Mcp_AgentNameCollisions()
+    Dim mock As MockHttpClient, wb As Workbook, result As String
+    Dim savedMcpUrl As String
+    savedMcpUrl = modMcp.McpUrl
+    On Error GoTo Failed
+    modMcp.McpUrl = "https://mcp.example/rpc"
+    Set wb = Application.Workbooks.Add(xlWBATWorksheet)
+    wb.Worksheets(1).Name = "LocalOnly"
+    Set mock = InstallMock("Error: unexpected extra request")
+    mock.QueuePostResponse "{""jsonrpc"":""2.0"",""id"":1,""result"":{""protocolVersion"":""2024-11-05""}}"
+    mock.QueuePostResponse "{""jsonrpc"":""2.0"",""id"":2,""result"":{""tools"":[{""name"":""list_sheets""},{""name"":""search""},{""name"":""search"",""description"":""duplicate""}]}}"
+    mock.QueuePostResponse "{""choices"":[{""message"":{""role"":""assistant"",""content"":null,""tool_calls"":[{""id"":""r1"",""function"":{""name"":""list_sheets"",""arguments"":""{}""}}]}}]}"
+    mock.QueuePostResponse "{""choices"":[{""message"":{""role"":""assistant"",""content"":""done""}}]}"
+    result = RunAgentLoop("list local sheets", 3, "openai", "test-model", True)
+    AssertEqual "mcp/collision does not make remote call", "4", CStr(mock.CallCount)
+    AssertTrue "mcp/builtin list_sheets still runs locally", (InStr(result, "Sheets: LocalOnly") > 0)
+
+    Dim body As Object, tools As Object, i As Long
+    Dim builtins As Long, remotes As Long
+    Set body = JsonConverter.ParseJson(mock.LastBody)
+    Set tools = body("tools")
+    For i = 1 To tools.Count
+        Select Case CStr(tools(i)("function")("name"))
+            Case "list_sheets": builtins = builtins + 1
+            Case "search": remotes = remotes + 1
+        End Select
+    Next i
+    AssertEqual "mcp/builtin schema appears once", "1", CStr(builtins)
+    AssertEqual "mcp/remote schema appears once", "1", CStr(remotes)
+    GoTo Cleanup
+
+Failed:
+    RecordResult "mcp/collision runtime error", False, CStr(Err.Number) & ": " & Err.Description
+    Resume Cleanup
+
+Cleanup:
+    On Error GoTo 0
+    modMcp.McpUrl = savedMcpUrl
+    modHttp.ResetHttpClient
+    If Not wb Is Nothing Then wb.Close SaveChanges:=False
 End Sub
 
 Private Sub Test_Mcp_CallTool()

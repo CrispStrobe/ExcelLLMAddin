@@ -51,15 +51,23 @@ Public Function McpListTools(url As String, Optional token As String = "") As Co
     For i = 1 To tools.Count
         Dim tool As Object
         Set tool = tools(i)
-        Dim d As New Dictionary
+        ' As New locals are reused between loop iterations in VBA.
+        Dim d As Dictionary, f As Dictionary
+        Set d = New Dictionary
+        Set f = New Dictionary
         d.Add "type", "function"
-        Dim f As New Dictionary
         f.Add "name", tool("name")
-        f.Add "description", IIf(tool.Exists("description"), CStr(tool("description")), "")
+        Dim description As String
+        description = ""
+        If tool.Exists("description") Then
+            If VarType(tool("description")) = vbString Then description = CStr(tool("description"))
+        End If
+        f.Add "description", description
         If tool.Exists("inputSchema") Then
             f.Add "parameters", tool("inputSchema")
         Else
-            Dim emptySchema As New Dictionary
+            Dim emptySchema As Dictionary
+            Set emptySchema = New Dictionary
             emptySchema.Add "type", "object"
             emptySchema.Add "properties", New Dictionary
             f.Add "parameters", emptySchema

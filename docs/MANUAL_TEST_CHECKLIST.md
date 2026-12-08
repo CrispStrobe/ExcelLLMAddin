@@ -76,7 +76,20 @@ Configure first: **Tools ▸ Macro ▸ ShowSettings** (pick provider/model/key).
 
 - [ ] Disconnect from the network, `ollama serve` running with a pulled model
 - [ ] Configure provider **ollama**, then `=PROMPT(...)`, a task function, and
-      **RunAgent** all work with no internet.
+      **RunAgent** all work with no internet. Use a tool-capable Ollama model.
+- [ ] With each edition (VBA and Office.js), ask the agent to read a range,
+      write two different cells and summarize. Verify the non-streaming native
+      `/api/chat` requests include tool schemas and the next request contains
+      the assistant tool calls and named tool results.
+- [ ] Confirm malformed tool arguments do not execute or queue worksheet
+      edits. MCP tools with names reserved by Excel must not shadow the built-ins.
+- [ ] Run the Office.js regressions with `cd officejs && npm ci && npm test`;
+      run `RunAllTests(False)` for the native VBA fixtures in Desktop Excel.
+
+The native tool-calling protocol is documented at
+https://docs.ollama.com/capabilities/tool-calling. The deterministic mock tests
+cover its request/response format; live Ollama and Desktop Excel still need
+smoke testing.
 
 ## Record the run
 
