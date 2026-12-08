@@ -43,6 +43,14 @@ function installExcel(preset: Preset = {}) {
       load() {
         /* no-op: values are preset */
       },
+      getCell(row: number, col: number) {
+        // Stand-in for Excel's A1 -> R1C1 translation of the entered formula.
+        const cell = makeRange(`${address}@${row},${col}`);
+        Object.defineProperty(cell, "formulasR1C1", {
+          get: () => cell.formulas?.map((r: string[]) => r.map((f) => `R1C1(${f})`)),
+        });
+        return cell;
+      },
       getAbsoluteResizedRange(rows: number, cols: number) {
         captured.resized.push({ from: address, rows, cols });
         return makeRange(`${address}#${rows}x${cols}`);
@@ -196,11 +204,21 @@ describe("executeExcelTool", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  test("write_formula fills a formula matrix over the target range", async () => {
+  test("write_formula fills the range so relative references adjust per cell", async () => {
     installExcel({ rangeDims: { "C1:C3": [3, 1] } });
     const out = await executeExcelTool("write_formula", { address: "C1:C3", formula: "=A1*B1" });
-    expect(rangeAt("C1:C3").formulas).toEqual([["=A1*B1"], ["=A1*B1"], ["=A1*B1"]]);
+    // Entered once in the top-left cell, then filled in R1C1 form: never the same
+    // A1 text in every cell (which would make C2 and C3 compute row 1 again).
+    expect(rangeAt("C1:C3@0,0").formulas).toEqual([["=A1*B1"]]);
+    expect(rangeAt("C1:C3").formulasR1C1).toEqual([["R1C1(=A1*B1)"], ["R1C1(=A1*B1)"], ["R1C1(=A1*B1)"]]);
+    expect(rangeAt("C1:C3").formulas).toBeUndefined();
     expect(out).toBe("Set formula =A1*B1 on C1:C3.");
+  });
+
+  test("write_formula on a single cell writes the A1 text directly", async () => {
+    installExcel();
+    await executeExcelTool("write_formula", { address: "D4", formula: "=SUM(C2:C3)" });
+    expect(rangeAt("D4").formulas).toEqual([["=SUM(C2:C3)"]]);
   });
 
   test("set_format applies fill, font, and a number-format matrix", async () => {
@@ -355,6 +373,15 @@ describe("portable steering tools", () => {
     expect(rangeAt("A1:D1").format.fill.color).toBe("#FFEB9C");
     expect(out).toContain("header: 3 ops applied");
     expect(captured.calculations).toContain("Full");
+  });
+
+  test("run_steering set_formula over a range fills relative references (03-calc-sum)", async () => {
+    installExcel({ rangeDims: { "C2:C3": [2, 1] } });
+    await executeExcelTool("run_steering", {
+      task: { ops: [{ op: "set_formula", range: "C2:C3", formula: "A2*B2" }] },
+    });
+    expect(rangeAt("C2:C3@0,0").formulas).toEqual([["=A2*B2"]]);
+    expect(rangeAt("C2:C3").formulasR1C1).toEqual([["R1C1(=A2*B2)"], ["R1C1(=A2*B2)"]]);
   });
 
   test("run_steering rejects an unknown operation before writing", async () => {

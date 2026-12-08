@@ -330,13 +330,33 @@ async function writeRange(address: string, values: any[][]): Promise<string> {
   });
 }
 
+/**
+ * Fill a range with one formula whose relative references adjust per cell, as
+ * Excel's fill-down does (and VBA's Range.Formula). Assigning the same A1 text to
+ * every cell would make C3 of "=A2*B2" over C2:C3 compute row 2 again. Enter it
+ * in the top-left cell, read Excel's R1C1 form back, and fill the range with that.
+ */
+async function fillFormula(ctx: Excel.RequestContext, rng: Excel.Range, formula: string): Promise<void> {
+  rng.load("rowCount,columnCount");
+  await ctx.sync();
+  if (rng.rowCount === 1 && rng.columnCount === 1) {
+    rng.formulas = [[formula]];
+    return;
+  }
+  const first = rng.getCell(0, 0);
+  first.formulas = [[formula]];
+  first.load("formulasR1C1");
+  await ctx.sync();
+  const r1c1 = first.formulasR1C1[0][0];
+  rng.formulasR1C1 = Array.from({ length: rng.rowCount }, () =>
+    Array.from({ length: rng.columnCount }, () => r1c1)
+  );
+}
+
 async function writeFormula(address: string, formula: string): Promise<string> {
   return Excel.run(async (ctx) => {
     const rng = rangeFromAddress(ctx, address);
-    rng.load("rowCount,columnCount");
-    await ctx.sync();
-    const f = Array.from({ length: rng.rowCount }, () => Array.from({ length: rng.columnCount }, () => formula));
-    rng.formulas = f;
+    await fillFormula(ctx, rng, formula);
     rng.load("address");
     await ctx.sync();
     return `Set formula ${formula} on ${rng.address}.`;
@@ -496,12 +516,8 @@ async function applySteeringOp(ctx: Excel.RequestContext, op: SteeringOp): Promi
     }
     case "set_formula": {
       const rng = rangeFromAddress(ctx, op.sheet ? `${op.sheet}!${op.range}` : op.range);
-      rng.load("rowCount,columnCount");
-      await ctx.sync();
       const formula = op.formula.startsWith("=") ? op.formula : `=${op.formula}`;
-      rng.formulas = Array.from({ length: rng.rowCount }, () =>
-        Array.from({ length: rng.columnCount }, () => formula)
-      );
+      await fillFormula(ctx, rng, formula);
       return `set_formula ${op.range}`;
     }
     case "format": {
