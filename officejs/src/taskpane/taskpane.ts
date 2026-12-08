@@ -2,7 +2,7 @@ import "./taskpane.css";
 import { PROVIDERS, getProvider } from "../core/providers";
 import { loadSettings, saveSettings } from "../core/config";
 import { runPrompt, listModels, LlmSettings } from "../core/llm";
-import { runAgent, createApprovalExecutor, PendingAction, ToolExecutor } from "../core/agent";
+import { runAgent, createApprovalExecutor, nonConflictingTools, PendingAction, ToolExecutor } from "../core/agent";
 import { EXCEL_TOOLS, executeExcelTool, WRITE_TOOLS } from "../excelTools";
 import { connectMcp, browserMcpFetch } from "../mcp";
 import { resilientFetch as fetchLike } from "../browserFetch";
@@ -138,10 +138,11 @@ async function onAgentRun(): Promise<void> {
     if (settings.mcpUrl) {
       log.textContent = "Connecting to MCP server…";
       const conn = await connectMcp({ url: settings.mcpUrl }, browserMcpFetch);
-      const mcpNames = new Set(conn.tools.map((t) => t.name));
-      tools = [...EXCEL_TOOLS, ...conn.tools];
+      const external = nonConflictingTools(EXCEL_TOOLS, conn.tools);
+      const mcpNames = new Set(external.map((t) => t.name));
+      tools = [...EXCEL_TOOLS, ...external];
       base = async (name, args) => (mcpNames.has(name) ? conn.executor(name, args) : executeExcelTool(name, args));
-      log.textContent = `MCP: added ${conn.tools.length} tool(s). Working…`;
+      log.textContent = `MCP: added ${external.length} tool(s). Working…`;
     }
 
     let executor: ToolExecutor = base;
