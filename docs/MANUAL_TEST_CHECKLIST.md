@@ -20,8 +20,10 @@ matter):
 ## 1. Run the self-tests (no network)
 
 - [ ] In the Immediate window (⌘G), run: `?RunAllTests(True)`
-- [ ] Dialog reports **`FAIL: 0`** (~43 tests: UTF-8, JSON, request/parse, cache,
-      task helpers, embeddings, agent, MCP). If anything fails, read the Immediate
+- [ ] Dialog reports **`FAIL: 0`** (UTF-8, JSON, request/parse, cache,
+      task helpers, embeddings, agent, MCP). The agent tests use a disposable
+      workbook and scripted mock responses to verify queued edits, multi-row
+      reads, invalid arrays and discarding a plan after a model error. If anything fails, read the Immediate
       window log and send it over.
 
 Then **File ▸ Save As ▸ Excel Add-in (.xlam)** as `ExcelLLMAddin.xlam`. Enable it
@@ -55,6 +57,10 @@ Configure first: **Tools ▸ Macro ▸ ShowSettings** (pick provider/model/key).
       anything over 100"* (with numbers in B2:B10)
 - [ ] It shows an action log, then a Yes/No **"Apply N changes?"** prompt
 - [ ] Click **Yes** → D1 gets `=SUM(B2:B10)` and the formatting is applied
+- [ ] Repeat in a disposable sheet and click **No** → no queued edits are applied
+- [ ] Confirm the headless `RunAllTests(False)` agent regression applies two
+      queued writes without showing a dialog; a failed next model turn must
+      leave the workbook unchanged. These tests require Desktop Excel.
 - [ ] (Optional) `SetMcpServer` with an MCP URL, then RunAgent again — the server's
       tools appear alongside the Excel tools
 
@@ -74,5 +80,17 @@ Configure first: **Tools ▸ Macro ▸ ShowSettings** (pick provider/model/key).
 
 ## Record the run
 
-Note macOS + Excel version and any failures in the PR/commit so we track which
-builds are verified.
+Note OS + Excel version and any failures in the PR/commit so we track which
+builds are verified. PR #4 and the follow-up agent fixes change the VBA source;
+rebuild `ExcelLLMAddin.xlam` from the updated modules before distributing it.
+Do not treat the previously committed binary as containing these fixes.
+
+Windows equivalent (from the repository root, with Desktop Excel installed):
+
+```powershell
+pwsh tools/Run-Tests.ps1
+pwsh tools/Build-Addin.ps1
+```
+
+GitHub-hosted CI runs the Office.js suite and source sanity checks, not the VBA
+runtime suite unless `HAS_WINDOWS_EXCEL_RUNNER=true` is configured.
