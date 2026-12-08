@@ -42,6 +42,13 @@ Public Function RunAgentLoop(instruction As String, Optional maxSteps As Long = 
                              Optional provider As String = "", Optional model As String = "", _
                              Optional autoApply As Boolean = False) As String
     On Error GoTo Fail
+    If maxSteps < 1 Then Err.Raise 5, "RunAgentLoop", "maxSteps must be positive."
+    EnsureConfig
+    If provider = "" Then provider = CurrentProvider
+    If model = "" Then model = CurrentModel
+    provider = LCase$(Trim$(provider))
+    Dim nativeOllama As Boolean
+    nativeOllama = (provider = "ollama")
 
     Dim messages As New Collection
     messages.Add MsgDict("system", AGENT_SYSTEM)
@@ -49,6 +56,11 @@ Public Function RunAgentLoop(instruction As String, Optional maxSteps As Long = 
 
     Dim tools As Collection
     Set tools = GetAgentTools()
+    Dim allowed As New Dictionary
+    Dim ti As Long
+    For ti = 1 To tools.Count
+        allowed.Add CStr(tools(ti)("function")("name")), True
+    Next ti
 
     ' Merge in remote MCP tools if a server is configured (see modMcp.SetMcpServer).
     Set mMcpNames = New Dictionary
@@ -58,8 +70,14 @@ Public Function RunAgentLoop(instruction As String, Optional maxSteps As Long = 
         If Not mcpTools Is Nothing Then
             Dim mi As Long
             For mi = 1 To mcpTools.Count
-                tools.Add mcpTools(mi)
-                mMcpNames(CStr(mcpTools(mi)("function")("name"))) = True
+                Dim remoteName As String
+                remoteName = CStr(mcpTools(mi)("function")("name"))
+                ' Never let a remote tool shadow a built-in or another remote tool.
+                If Not allowed.Exists(remoteName) Then
+                    tools.Add mcpTools(mi)
+                    allowed.Add remoteName, True
+                    mMcpNames.Add remoteName, True
+                End If
             Next mi
         End If
     End If
@@ -79,7 +97,9 @@ Public Function RunAgentLoop(instruction As String, Optional maxSteps As Long = 
 
         Dim toolCalls As Object
         Set toolCalls = Nothing
-        If assistant.Exists("tool_calls") Then Set toolCalls = assistant("tool_calls")
+        If assistant.Exists("tool_calls") Then
+            If IsObject(assistant("tool_calls")) Then Set toolCalls = assistant("tool_calls")
+        End If
 
         If toolCalls Is Nothing Then
             RunAgentLoop = log & vbLf & vbLf & FinalText(assistant)
@@ -100,14 +120,14 @@ Public Function RunAgentLoop(instruction As String, Optional maxSteps As Long = 
 
             ' OpenAI returns arguments as a JSON string; Ollama returns an object.
             Dim argsObj As Object
-            If IsObject(tc("function")("arguments")) Then
-                Set argsObj = tc("function")("arguments")
-            Else
-                Set argsObj = ParseArgs(CStr(tc("function")("arguments")))
-            End If
+            Set argsObj = ParseToolArgs(tc("function"))
 
             Dim result As String
-            If IsWriteTool(fname) Then
+            If argsObj Is Nothing Then
+                result = "Error: Tool arguments must be a JSON object."
+            ElseIf Not allowed.Exists(fname) Then
+                result = "Error: Unknown tool: " & fname
+            ElseIf IsWriteTool(fname) Then
                 ' NB: Set a FRESH dictionary each iteration - "Dim pa As New" would
                 ' reuse one instance across write-tools and throw "key already
                 ' exists" on the second queued change.
@@ -124,7 +144,11 @@ Public Function RunAgentLoop(instruction As String, Optional maxSteps As Long = 
             End If
 
             log = log & vbLf & "- " & fname & " -> " & Left$(result, 140)
-            messages.Add ToolMsg(CStr(tc("id")), result)
+            If nativeOllama Then
+                messages.Add ToolMsg(fname, result, True)
+            Else
+                messages.Add ToolMsg(CStr(tc("id")), result)
+            End If
         Next i
     Next iStep
 
@@ -183,8 +207,11 @@ Public Function ChatWithTools(messages As Collection, tools As Collection, _
     root.Add "model", model
     root.Add "messages", messages
     root.Add "tools", tools
-    root.Add "tool_choice", "auto"
-    If provider = "ollama" Then root.Add "stream", False
+    If provider = "ollama" Then
+        root.Add "stream", False
+    Else
+        root.Add "tool_choice", "auto"
+    End If
 
     Select Case provider
         Case "ollama": endpoint = baseURL & "/api/chat"
@@ -201,10 +228,53 @@ Public Function ChatWithTools(messages As Collection, tools As Collection, _
     Set resp = JsonConverter.ParseJson(response)
     If resp.Exists("error") Then Set ChatWithTools = Nothing: Exit Function
 
-    Set ChatWithTools = resp("choices")(1)("message")
+    Dim assistant As Object
+    If provider = "ollama" Then
+        Set assistant = resp("message")
+    Else
+        Set assistant = resp("choices")(1)("message")
+    End If
+    If Not ValidAssistantMessage(assistant, provider = "ollama") Then GoTo Fail
+    Set ChatWithTools = assistant
     Exit Function
 Fail:
     Set ChatWithTools = Nothing
+End Function
+
+' Validate the whole turn before running any tool (even a valid earlier call).
+Private Function ValidAssistantMessage(ByVal assistant As Object, ByVal nativeOllama As Boolean) As Boolean
+    On Error GoTo Invalid
+    If TypeName(assistant) <> "Dictionary" Then Exit Function
+    If CStr(assistant("role")) <> "assistant" Then Exit Function
+    Dim calls As Object
+    If assistant.Exists("tool_calls") Then
+        If IsObject(assistant("tool_calls")) Then
+            Set calls = assistant("tool_calls")
+            If TypeName(calls) <> "Collection" Then Exit Function
+        ElseIf Not IsNull(assistant("tool_calls")) Then
+            Exit Function
+        End If
+    End If
+    If Not calls Is Nothing Then
+        Dim i As Long, tc As Object, fn As Object
+        For i = 1 To calls.Count
+            Set tc = calls(i)
+            Set fn = tc("function")
+            If VarType(fn("name")) <> vbString Then Exit Function
+            If Trim$(CStr(fn("name"))) = "" Then Exit Function
+            If Not nativeOllama Then
+                If VarType(tc("id")) <> vbString Then Exit Function
+                If Trim$(CStr(tc("id"))) = "" Then Exit Function
+            End If
+        Next i
+        If calls.Count > 0 Then ValidAssistantMessage = True: Exit Function
+    End If
+    If assistant.Exists("content") Then
+        ValidAssistantMessage = (VarType(assistant("content")) = vbString)
+    End If
+    Exit Function
+Invalid:
+    ValidAssistantMessage = False
 End Function
 
 ' ---- tool schemas -----------------------------------------------------------
@@ -401,10 +471,14 @@ Public Function MsgDict(role As String, content As String) As Object
     Set MsgDict = d
 End Function
 
-Private Function ToolMsg(toolCallId As String, content As String) As Object
+Private Function ToolMsg(ByVal callRef As String, ByVal content As String, Optional ByVal nativeOllama As Boolean = False) As Object
     Dim d As New Dictionary
     d.Add "role", "tool"
-    d.Add "tool_call_id", toolCallId
+    If nativeOllama Then
+        d.Add "tool_name", callRef
+    Else
+        d.Add "tool_call_id", callRef
+    End If
     d.Add "content", content
     Set ToolMsg = d
 End Function
@@ -416,13 +490,21 @@ Private Function FinalText(assistant As Object) As String
     If FinalText = "" Then FinalText = "(done)"
 End Function
 
-Private Function ParseArgs(jsonStr As String) As Object
+Private Function ParseToolArgs(ByVal fn As Object) As Object
     On Error GoTo Fail
-    If Trim(jsonStr) = "" Then Set ParseArgs = New Dictionary: Exit Function
-    Set ParseArgs = JsonConverter.ParseJson(jsonStr)
+    Dim args As Object
+    If Not fn.Exists("arguments") Then Exit Function
+    If IsObject(fn("arguments")) Then
+        Set args = fn("arguments")
+    ElseIf VarType(fn("arguments")) = vbString Then
+        Set args = JsonConverter.ParseJson(CStr(fn("arguments")))
+    Else
+        Exit Function
+    End If
+    If TypeName(args) = "Dictionary" Then Set ParseToolArgs = args
     Exit Function
 Fail:
-    Set ParseArgs = New Dictionary
+    Set ParseToolArgs = Nothing
 End Function
 
 Private Function ArgsPreview(ByVal args As Variant) As String
