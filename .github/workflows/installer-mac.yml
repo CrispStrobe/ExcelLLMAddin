@@ -3,10 +3,9 @@ name: Build signed macOS installer (.xlam)
 # Wraps the offline ExcelLLMAddin.xlam in a signed + notarized .pkg on a macOS
 # runner (this is the CI-doable half of the installer).
 #
-# PREREQUISITE: a built ExcelLLMAddin.xlam must exist at the repo root. Building
-# the .xlam from the .bas requires Excel and CANNOT run here or on any Mac — do it
-# on a Windows machine (tools/Build-Addin.ps1) or via a one-time manual import in
-# Excel for Mac, then commit the .xlam.
+# Build a fresh source-only XLAM from the locked template before packaging.
+# Signing/notarization is not an Excel runtime test; smoke-test the candidate
+# before distributing it.
 #
 # Secrets required:
 #   APPLE_INSTALLER_CERT_P12  base64 of a "Developer ID Installer" .p12
@@ -25,6 +24,15 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build fresh source-only XLAM
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r tools/requirements-xlam.txt
+          python tools/build_xlam.py
 
       - name: Import Developer ID Installer certificate (if present)
         env:
@@ -59,4 +67,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ExcelLLMAddin-Offline-pkg
-          path: installer/mac-xlam/ExcelLLMAddin-Offline.pkg
+          path: |
+            installer/mac-xlam/ExcelLLMAddin-Offline.pkg
+            dist/ExcelLLMAddin.xlam
+            dist/ExcelLLMAddin.build.json
+          if-no-files-found: error
