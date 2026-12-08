@@ -1,7 +1,8 @@
 # Handoff — optimization pass (embeddings · cache · provider de-dup)
 
 Status for the next agent, especially one on a **Windows + Desktop Excel** machine
-(needed to build/test the VBA `.xlam`, which can't be done on Mac/Linux).
+(needed for native Excel runtime validation). Source-only XLAM packaging on
+hosted CI and Mac/Linux is documented in [docs/XLAM_BUILD.md](docs/XLAM_BUILD.md).
 
 All work below is **committed and pushed to `main`** (`origin/main`). Pull first.
 
@@ -38,7 +39,8 @@ The VBA edition was edited but **not built or run** (no Excel on this host). Do 
    pwsh tools/Build-Addin.ps1      # imports modules in order → ExcelLLMAddin.xlam
    ```
    Requires Desktop Excel with **"Trust access to the VBA project object model"** on
-   (the scripts enable it for the current user).
+   (enable it explicitly for a dedicated test/build account; the scripts do not
+   lower Office macro-security settings).
 
 2. **Run the VBA test suite** (headless; injects `MockHttpClient`, no network needed):
    ```powershell
