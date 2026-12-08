@@ -27,7 +27,7 @@ Public Function RunAllTests(Optional ByVal showUI As Boolean = True) As Long
     savedModel = CurrentModel
     savedKey = OPENAI_API_KEY
 
-    On Error GoTo Cleanup
+    On Error GoTo UnexpectedError
 
     ' Deterministic config so EnsureConfig never reads a real file or the network.
     Call InitializeDefaults
@@ -87,8 +87,10 @@ Public Function RunAllTests(Optional ByVal showUI As Boolean = True) As Long
     ' --- agent (modAgent) ---
     Test_Agent_Tools
     Test_Agent_2DArray
+    Test_Agent_InvalidArrays
     Test_Agent_HexBool
     Test_Agent_ChatWithTools
+    Test_Agent_QueueWrites
 
     ' --- MCP client (modMcp) ---
     Test_Mcp_ParseRpc
@@ -97,8 +99,14 @@ Public Function RunAllTests(Optional ByVal showUI As Boolean = True) As Long
 
     ' --- validation guards ---
     Test_Prompt_MissingApiKey
+    GoTo Cleanup
+
+UnexpectedError:
+    RecordResult "harness/unexpected runtime error", False, CStr(Err.Number) & ": " & Err.Description
+    Resume Cleanup
 
 Cleanup:
+    On Error GoTo 0
     modHttp.ResetHttpClient
     CurrentProvider = savedProvider
     CurrentModel = savedModel
@@ -520,6 +528,38 @@ Private Sub Test_Agent_2DArray()
     AssertEqual "agent/2darray value", "4", CStr(a(2, 2))
 End Sub
 
+Private Sub Test_Agent_InvalidArrays()
+    Dim a As Variant, emptyRows As New Collection
+    a = CollectionTo2DArray(emptyRows)
+    AssertTrue "agent/empty array is a no-op", IsEmpty(a)
+
+    Dim flat As New Collection
+    flat.Add 7: flat.Add 8
+    a = CollectionTo2DArray(flat)
+    AssertEqual "agent/flat array dims", "1x2", CStr(UBound(a, 1)) & "x" & CStr(UBound(a, 2))
+    AssertEqual "agent/flat array value", "8", CStr(a(1, 2))
+
+    Dim ragged As Object
+    Set ragged = JsonConverter.ParseJson("[[1],[2,3]]")
+    AssertAgentArrayRejected ragged, "agent/ragged array rejected"
+    Dim mixed As Object
+    Set mixed = JsonConverter.ParseJson("[1,[2]]")
+    AssertAgentArrayRejected mixed, "agent/mixed array rejected"
+    Dim nestedCell As Object
+    Set nestedCell = JsonConverter.ParseJson("[[{}]]")
+    AssertAgentArrayRejected nestedCell, "agent/object cell rejected"
+End Sub
+
+Private Sub AssertAgentArrayRejected(ByVal values As Object, ByVal testName As String)
+    Dim a As Variant, errorNumber As Long
+    On Error Resume Next
+    a = CollectionTo2DArray(values)
+    errorNumber = Err.Number
+    Err.Clear
+    On Error GoTo 0
+    AssertEqual testName, "5", CStr(errorNumber)
+End Sub
+
 Private Sub Test_Agent_HexBool()
     AssertEqual "agent/hex color", CStr(RGB(255, 235, 156)), CStr(HexToColor("#FFEB9C"))
     AssertEqual "agent/bool from string", "True", CStr(ToBool("true"))
@@ -539,6 +579,68 @@ Private Sub Test_Agent_ChatWithTools()
     Else
         AssertEqual "agent/ChatWithTools parses tool_calls", "write_range", CStr(assistant("tool_calls")(1)("function")("name"))
     End If
+End Sub
+
+' Exercise the full agent loop with real Excel cells, no provider or UI.
+Private Sub Test_Agent_QueueWrites()
+    Dim wb As Workbook, ws As Worksheet
+    Dim mock As MockHttpClient, result As String
+    Dim savedMcpUrl As String
+    savedMcpUrl = modMcp.McpUrl
+    On Error GoTo Failed
+    modMcp.McpUrl = ""
+    Set wb = Application.Workbooks.Add(xlWBATWorksheet)
+    Set ws = wb.Worksheets(1)
+    ws.Activate
+    ws.Range("A1").Value2 = 7
+    ws.Range("B1").Value2 = 8
+    ws.Range("A2").Value2 = 9
+    ws.Range("B2").Value2 = 10
+
+    Dim firstResponse As String, finalResponse As String
+    firstResponse = "{""choices"":[{""message"":{""role"":""assistant"",""content"":null,""tool_calls"":[{""id"":""w1"",""type"":""function"",""function"":{""name"":""write_range"",""arguments"":{""address"":""A1"",""values"":[[1,2],[3,4]]}}},{""id"":""w2"",""type"":""function"",""function"":{""name"":""write_formula"",""arguments"":""{\""address\"":\""C1\"",\""formula\"":\""=SUM(A1:B2)\""}""}},{""id"":""r1"",""type"":""function"",""function"":{""name"":""read_range"",""arguments"":""{\""address\"":\""A1:B2\""}""}}]}}]}"
+    finalResponse = "{""choices"":[{""message"":{""role"":""assistant"",""content"":""done""}}]}"
+
+    Set mock = InstallMock("Error: unexpected extra request")
+    mock.QueuePostResponse firstResponse
+    mock.QueuePostResponse finalResponse
+    result = RunAgentLoop("test queued edits", 3, "openai", "test-model", True)
+
+    AssertEqual "agent/two model turns", "2", CStr(mock.CallCount)
+    AssertTrue "agent/read before approval sees original independent rows", _
+        (InStr(result, "A1:B2 = [[7,8],[9,10]]") > 0)
+    AssertTrue "agent/queue write_range log", (InStr(result, "Queued write_range") > 0)
+    AssertTrue "agent/queue write_formula log", (InStr(result, "Queued write_formula") > 0)
+    AssertTrue "agent/write_range applied", (InStr(result, "applied write_range -> Wrote 2x2") > 0)
+    AssertTrue "agent/write_formula applied", (InStr(result, "applied write_formula -> Set formula") > 0)
+    AssertEqual "agent/first queued cell", "1", CStr(ws.Range("A1").Value2)
+    AssertEqual "agent/second queued cell", "2", CStr(ws.Range("B1").Value2)
+    AssertEqual "agent/third queued cell", "3", CStr(ws.Range("A2").Value2)
+    AssertEqual "agent/fourth queued cell", "4", CStr(ws.Range("B2").Value2)
+    AssertEqual "agent/queued formula", "=SUM(A1:B2)", CStr(ws.Range("C1").Formula)
+
+    ' A failed second model turn must not commit an incomplete plan.
+    ws.Range("A1:B2").Value2 = 99
+    ws.Range("C1").ClearContents
+    Set mock = InstallMock("Error: simulated timeout")
+    mock.QueuePostResponse firstResponse
+    result = RunAgentLoop("test failed plan", 3, "openai", "test-model", True)
+    AssertEqual "agent/failure after two turns", "2", CStr(mock.CallCount)
+    AssertTrue "agent/failed plan discarded", (InStr(result, "(queued changes discarded)") > 0)
+    AssertEqual "agent/failed plan leaves first cell", "99", CStr(ws.Range("A1").Value2)
+    AssertEqual "agent/failed plan leaves last cell", "99", CStr(ws.Range("B2").Value2)
+    AssertTrue "agent/failed plan leaves formula empty", IsEmpty(ws.Range("C1").Value2)
+    GoTo Cleanup
+
+Failed:
+    RecordResult "agent/queue integration runtime error", False, CStr(Err.Number) & ": " & Err.Description
+    Resume Cleanup
+
+Cleanup:
+    On Error GoTo 0
+    modMcp.McpUrl = savedMcpUrl
+    modHttp.ResetHttpClient
+    If Not wb Is Nothing Then wb.Close SaveChanges:=False
 End Sub
 
 Private Sub Test_Mcp_ParseRpc()

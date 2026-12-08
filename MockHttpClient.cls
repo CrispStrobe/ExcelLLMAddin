@@ -28,6 +28,14 @@ Public LastApiKey As String
 Public LastProvider As String
 Public CallCount As Long
 
+Private mPostResponses As Collection
+
+' Optional FIFO script for multi-turn tests. NextResponse remains the fallback.
+Public Sub QueuePostResponse(ByVal response As String)
+    If mPostResponses Is Nothing Then Set mPostResponses = New Collection
+    mPostResponses.Add response
+End Sub
+
 Private Function IHttpClient_PostJson(ByVal url As String, ByVal body As String, _
                                       ByVal apiKey As String, ByVal provider As String) As String
     LastUrl = url
@@ -35,6 +43,13 @@ Private Function IHttpClient_PostJson(ByVal url As String, ByVal body As String,
     LastApiKey = apiKey
     LastProvider = provider
     CallCount = CallCount + 1
+    If Not mPostResponses Is Nothing Then
+        If mPostResponses.Count > 0 Then
+            IHttpClient_PostJson = CStr(mPostResponses(1))
+            mPostResponses.Remove 1
+            Exit Function
+        End If
+    End If
     IHttpClient_PostJson = NextResponse
 End Function
 
