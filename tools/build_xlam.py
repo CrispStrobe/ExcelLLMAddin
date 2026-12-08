@@ -16,7 +16,12 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 VBA_PART = "xl/vbaProject.bin"
-HOST_MODULE = re.compile(r"(ThisWorkbook|Sheet[0-9]+)", re.IGNORECASE)
+# Workbook, worksheet and chart document modules, recognised by their host class
+# (VB_Base) rather than their name: Excel localises those names (DieseArbeitsmappe,
+# Tabelle1, ...), and the reviewed template was authored in a German Excel.
+HOST_BASE = re.compile(
+    r'^Attribute VB_Base = "0\{000208(?:19|20|21)-0000-0000-C000-000000000046\}"$',
+    re.MULTILINE | re.IGNORECASE)
 NAME_ATTR = re.compile(r'^Attribute VB_Name = "([^"]+)"$', re.MULTILINE)
 BASE_ATTR = re.compile(r"^Attribute VB_Base = .*\n", re.MULTILINE)
 
@@ -73,11 +78,21 @@ def source_files(root: Path) -> dict[str, tuple[Path, str]]:
     return result
 
 
+def is_host_module(source: str) -> bool:
+    return bool(HOST_BASE.search(lf(source)))
+
+
 def verify_template(root: Path) -> dict:
     lock = json.loads((root / "tools/xlam-template.json").read_text(encoding="utf-8"))
     required = {"ExcelLLMAddin.xlam", "frmLLMPane.frm", "frmLLMPane.frx"}
     if set(lock["git_blobs"]) != required:
         raise ValueError("Invalid template lock: expected workbook and form pair")
+    renames = lock.get("renamed_modules", {})
+    if not isinstance(renames, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in renames.items()):
+        raise ValueError("Invalid template lock: renamed_modules must map old to new names")
+    if len({v.casefold() for v in renames.values()}) != len(renames):
+        raise ValueError("Invalid template lock: renamed_modules targets must be unique")
     for rel, expected in lock["git_blobs"].items():
         if git_blob((root / rel).read_bytes()) != expected:
             raise ValueError(f"{rel}: template/form lock mismatch; refresh in Desktop Excel first")
@@ -121,9 +136,19 @@ def build(root: Path, output: Path) -> None:
         candidate = Path(temp) / "ExcelLLMAddin.xlam"
         with ExcelFile(template) as book:
             existing = {name.casefold(): name for name in book.module_names()}
+            # Modules the template holds under a stale name (e.g. Modul1, imported
+            # before its source carried Attribute VB_Name) take their source name.
+            for old, new in lock.get("renamed_modules", {}).items():
+                if old.casefold() not in existing:
+                    raise ValueError(f"Locked rename source missing from template: {old}")
+                if new.casefold() not in sources or new.casefold() in existing:
+                    raise ValueError(f"Locked rename target invalid: {old} -> {new}")
+                book.vba_project().rename_module(existing.pop(old.casefold()), new)
+                existing[new.casefold()] = new
             for key, name in existing.items():
                 if key not in sources:
-                    if not HOST_MODULE.fullmatch(name) or code_body(book.get_module(name)).strip():
+                    source = book.get_module(name)
+                    if not is_host_module(source) or code_body(source).strip():
                         raise ValueError(f"Untracked executable template module: {name}")
             form_names = {form.name.casefold() for form in book.forms()}
             expected_forms = {key for key, (path, _) in sources.items() if path.suffix == ".frm"}

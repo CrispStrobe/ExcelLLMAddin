@@ -53,6 +53,19 @@ class SourceTests(unittest.TestCase):
                 builder.source_files(root)
 
 
+class HostModuleTests(unittest.TestCase):
+    def test_host_modules_are_recognised_by_class_not_localised_name(self):
+        workbook = 'Attribute VB_Name = "DieseArbeitsmappe"\r\nAttribute VB_Base = "0{00020819-0000-0000-C000-000000000046}"\r\n'
+        sheet = 'Attribute VB_Name = "Tabelle1"\nAttribute VB_Base = "0{00020820-0000-0000-C000-000000000046}"\n'
+        chart = 'Attribute VB_Name = "Diagramm1"\nAttribute VB_Base = "0{00020821-0000-0000-C000-000000000046}"\n'
+        cls = 'Attribute VB_Name = "Sheet1"\nAttribute VB_Base = "0{FCFB3D2A-A0FA-1068-A738-08002B3371B5}"\n'
+        std = 'Attribute VB_Name = "ThisWorkbook"\nOption Explicit\n'
+        for source in (workbook, sheet, chart):
+            self.assertTrue(builder.is_host_module(source))
+        for source in (cls, std):
+            self.assertFalse(builder.is_host_module(source))
+
+
 class PackageTests(unittest.TestCase):
     def make_package(self, path, *, vba=True, signed=False, addin=True, payload=b"old"):
         with ZipFile(path, "w") as book:
@@ -95,6 +108,21 @@ class PackageTests(unittest.TestCase):
             (root / names[2]).write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "lock mismatch"):
                 builder.verify_template(root)
+
+    def test_lock_validates_renamed_modules(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "tools").mkdir()
+            names = ["ExcelLLMAddin.xlam", "frmLLMPane.frm", "frmLLMPane.frx"]
+            for name in names:
+                (root / name).write_bytes(name.encode())
+            blobs = {name: builder.git_blob((root / name).read_bytes()) for name in names}
+            for renames in [["Modul1"], {"Modul1": 1}, {"Modul1": "modA", "Modul2": "MODA"}]:
+                with self.subTest(renames=renames):
+                    lock = {"template_commit": "t", "git_blobs": blobs, "renamed_modules": renames}
+                    (root / "tools/xlam-template.json").write_text(json.dumps(lock))
+                    with self.assertRaisesRegex(ValueError, "renamed_modules"):
+                        builder.verify_template(root)
 
     def test_repo_import_lists_and_template_lock(self):
         root = builder.ROOT

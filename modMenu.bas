@@ -1,3 +1,4 @@
+Attribute VB_Name = "modMenu"
 ' modMenu:
 
 Option Explicit

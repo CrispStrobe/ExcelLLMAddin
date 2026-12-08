@@ -43,7 +43,15 @@ after saving and reopening. The source check retains member-level attributes
 generated class base attribute. It checks ZIP CRCs, unchanged non-VBA parts,
 pyOpenVBA integrity and zero VBA text offsets (no old compiled module prefix).
 
-Form changes (including its code-behind), new forms, removal/rename of old
+Empty workbook/sheet/chart modules are recognised by their host class
+(`VB_Base`), not by name, because the template was authored in a German Excel
+(`DieseArbeitsmappe`, `Tabelle1`…). The template still holds `modConfig` and
+`modMenu` as `Modul1`/`Modul2`: those two sources lacked `Attribute VB_Name`
+when it was authored. `renamed_modules` in the lock maps each stale template
+name to its source module; the builder renames exactly those and fails if a
+listed module is missing. Drop the map at the next native template refresh.
+
+Form changes (including its code-behind), new forms, removal/other renames of old
 modules, changed template binary, or project reference changes require a
 deliberate native template refresh. Most logic resides in `modPane.bas`, so
 normal task-pane logic fixes can use hosted CI without editing the form.
