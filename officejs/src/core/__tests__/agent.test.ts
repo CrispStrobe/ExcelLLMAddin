@@ -1,4 +1,4 @@
-import { runAgent, chatWithTools, createApprovalExecutor, ToolSchema } from "../agent";
+import { runAgent, chatWithTools, createApprovalExecutor, nonConflictingTools, ToolSchema } from "../agent";
 import { LlmSettings, Deps, FetchLike } from "../llm";
 
 /** Fetch double that returns queued response bodies in order. */
@@ -65,7 +65,7 @@ describe("runAgent", () => {
     expect(secondBody.messages.some((m: any) => m.role === "tool" && m.content === "wrote 1 cell")).toBe(true);
   });
 
-  test("handles tool-call arguments as an object (Ollama), not just a string", async () => {
+  test("handles object tool-call arguments from OpenAI-compatible servers", async () => {
     const ollamaStyle = JSON.stringify({
       choices: [
         {
@@ -202,7 +202,7 @@ describe("chatWithTools error handling", () => {
 });
 
 describe("runAgent argument parsing", () => {
-  test("malformed tool-call arguments degrade to an empty object, not a crash", async () => {
+  test("malformed tool-call arguments never reach the executor", async () => {
     const badArgs = JSON.stringify({
       choices: [
         {
@@ -220,7 +220,97 @@ describe("runAgent argument parsing", () => {
       executed.push({ name, args });
       return "ok";
     });
-    expect(executed).toEqual([{ name: "write_range", args: {} }]);
+    expect(executed).toEqual([]);
+    expect(res.steps[0].result).toMatch(/^Error:/);
     expect(res.finalText).toContain("recovered");
+  });
+});
+
+describe("native Ollama agent", () => {
+  test("uses non-streaming native envelopes and sends named results for multiple calls", async () => {
+    const first = JSON.stringify({
+      message: {
+        role: "assistant", content: "", thinking: "plan",
+        tool_calls: [
+          { function: { index: 0, name: "write_range", arguments: { address: "A1", values: [[1]] } } },
+          { function: { index: 1, name: "write_range", arguments: { address: "B1", values: [[2]] } } },
+        ],
+      },
+      done: true,
+    });
+    const final = JSON.stringify({ message: { role: "assistant", content: "done" }, done: true });
+    const { deps, calls } = queueMock([first, final]);
+    const execute = jest.fn(async (_name: string, args: any) => `wrote ${args.address}`);
+    const result = await runAgent("write", TOOLS, { provider: "ollama", model: "test" }, deps, execute);
+    expect(result.finalText).toBe("done");
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenNthCalledWith(1, "write_range", { address: "A1", values: [[1]] });
+    expect(execute).toHaveBeenNthCalledWith(2, "write_range", { address: "B1", values: [[2]] });
+    expect(calls[0].url).toMatch(/\/api\/chat$/);
+    const initial = JSON.parse(calls[0].init.body);
+    expect(initial.stream).toBe(false);
+    expect(initial).not.toHaveProperty("tool_choice");
+    const followup = JSON.parse(calls[1].init.body);
+    expect(followup.messages[2]).toEqual(JSON.parse(first).message);
+    expect(followup.messages.slice(3)).toEqual([
+      { role: "tool", tool_name: "write_range", content: "wrote A1" },
+      { role: "tool", tool_name: "write_range", content: "wrote B1" },
+    ]);
+  });
+});
+
+describe("agent validation", () => {
+  test.each(["<html>not JSON</html>", "{}", '{"choices":[]}', '{"choices":[{"message":{"role":"assistant","tool_calls":{}}}]}'])(
+    "rejects malformed successful responses: %s", async (body) => {
+      const { deps } = queueMock([body]);
+      await expect(chatWithTools([], TOOLS, settings, deps)).rejects.toThrow(/Invalid/);
+    },
+  );
+
+  test.each(["null", "[]", "123", '"text"'])("rejects non-object arguments: %s", async (args) => {
+    const first = JSON.stringify({ choices: [{ message: {
+      role: "assistant", content: null,
+      tool_calls: [{ id: "c1", function: { name: "write_range", arguments: args } }],
+    } }] });
+    const { deps, calls } = queueMock([first, finalResponse("recovered")]);
+    const execute = jest.fn(async () => "unexpected");
+    const result = await runAgent("write", TOOLS, settings, deps, execute);
+    expect(execute).not.toHaveBeenCalled();
+    expect(result.steps[0].result).toMatch(/JSON object/);
+    expect(JSON.parse(calls[1].init.body).messages[3]).toMatchObject({
+      role: "tool", tool_call_id: "c1", content: expect.stringMatching(/^Error:/),
+    });
+  });
+
+  test("rejects an unadvertised tool without executing it", async () => {
+    const { deps } = queueMock([toolCallResponse("unlisted", {}), finalResponse("done")]);
+    const execute = jest.fn(async () => "unexpected");
+    const result = await runAgent("x", TOOLS, settings, deps, execute);
+    expect(execute).not.toHaveBeenCalled();
+    expect(result.steps[0].result).toMatch(/Unknown tool: unlisted/);
+  });
+
+  test("rejects malformed call metadata before executing any calls", async () => {
+    const body = JSON.stringify({ choices: [{ message: {
+      role: "assistant", tool_calls: [
+        { id: "valid", function: { name: "write_range", arguments: "{}" } },
+        { function: { name: "write_range", arguments: "{}" } },
+      ],
+    } }] });
+    const { deps } = queueMock([body]);
+    const execute = jest.fn(async () => "unexpected");
+    await expect(runAgent("x", TOOLS, settings, deps, execute)).rejects.toThrow(/Invalid tool call/);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  test.each([0, -1, 1.5, Infinity, NaN])("rejects invalid maxSteps: %s", async (maxSteps) => {
+    const { deps, calls } = queueMock([finalResponse("unused")]);
+    await expect(runAgent("x", TOOLS, settings, deps, async () => "unused", { maxSteps })).rejects.toThrow(/maxSteps/);
+    expect(calls).toHaveLength(0);
+  });
+
+  test("reserves built-in names and rejects duplicate external names", () => {
+    const external = { ...TOOLS[0], name: "remote_search" };
+    expect(nonConflictingTools(TOOLS, [TOOLS[0], external, { ...external, description: "duplicate" }])).toEqual([external]);
   });
 });
