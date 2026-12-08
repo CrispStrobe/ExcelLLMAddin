@@ -17,10 +17,10 @@ jobs:
       run:
         working-directory: officejs
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
       - name: Install
         run: npm ci --no-audit --no-fund
       - name: Typecheck
@@ -35,10 +35,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install pinned packaging library
@@ -49,7 +49,7 @@ jobs:
       - name: Rebuild and verify every VBA module
         run: python tools/build_xlam.py
       - name: Upload source-only add-in
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ExcelLLMAddin-xlam-source-${{ github.sha }}
           path: |
@@ -66,7 +66,7 @@ jobs:
     runs-on: [self-hosted, windows, excel]
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Run VBA test harness
@@ -77,13 +77,13 @@ jobs:
         run: ./tools/Build-Addin.ps1 -Output "$PWD/dist/ExcelLLMAddin.xlam"
       - name: Publish test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-results
           path: test-results.xml
           if-no-files-found: error
       - name: Publish native Excel build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ExcelLLMAddin-xlam-native-${{ github.sha }}
           path: dist/ExcelLLMAddin.xlam
@@ -95,7 +95,7 @@ jobs:
     name: Source sanity checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check every module compiles-clean essentials
         shell: bash
         run: |
@@ -106,6 +106,15 @@ jobs:
             case "$f" in vendor/*) continue;; esac
             if ! grep -q "Option Explicit" "$f"; then
               echo "::error file=$f::missing 'Option Explicit'"; fail=1
+            fi
+          done
+          # Every module must name itself, or Excel imports it as Module1/Modul1
+          # (modConfig/modMenu shipped that way until PR #7).
+          for f in *.bas *.cls *.frm vendor/*.bas vendor/*.cls; do
+            [ -f "$f" ] || continue
+            want="$(basename "${f%.*}")"
+            if ! grep -qx "Attribute VB_Name = \"$want\"[[:space:]]*" "$f"; then
+              echo "::error file=$f::missing or mismatched 'Attribute VB_Name = \"$want\"'"; fail=1
             fi
           done
           # Class modules must carry the VERSION/Attribute header or they won't import.
