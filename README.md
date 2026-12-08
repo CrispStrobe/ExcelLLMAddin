@@ -158,11 +158,28 @@ no hosting, no web server. It has near-parity with the Office.js edition:
   once with `SetImageKey`. (Black Forest Labs / FLUX; x-key auth.)
 - Office.js-only: `STREAM` (VBA UDFs are synchronous -- no live cell updates).
 
-**Build:** `pwsh tools/Build-Addin.ps1` on Windows+Excel, or import the modules in
-the VBA editor and Save As `.xlam` (Excel is required to compile VBA — it can't be
-built on Mac or GitHub-hosted CI). **Install offline:** `installer/mac-xlam/`
-builds a `.pkg` that drops the `.xlam` into Excel's add-ins folder. See
-`installer/README.md`.
+**Build on GitHub Actions / Linux / macOS (source-only):**
+
+```bash
+python -m pip install --require-hashes --only-binary=:all: -r tools/requirements-xlam.txt
+python tools/build_xlam.py
+```
+
+The CI job uploads `dist/ExcelLLMAddin.xlam` and a source/checksum manifest for
+each commit, using MIT-licensed pyOpenVBA. It preserves the Excel-authored
+UserForm designer and workbook structure, replaces VBA sources, clears compiled
+module caches, and verifies the result by reading it back. The root
+`ExcelLLMAddin.xlam` is a locked template, not the current build artifact.
+
+This is source-only packaging, **not an Excel compile/runtime test**. On a
+licensed Windows + Desktop Excel installation, enable "Trust access to the VBA
+project object model" for a dedicated build/test account and run
+`pwsh tools/Run-Tests.ps1` and
+`pwsh tools/Build-Addin.ps1 -Output dist/ExcelLLMAddin.xlam`. Or manually import
+and test modules in Excel for Mac. See [XLAM build details](docs/XLAM_BUILD.md).
+
+**Install offline:** `installer/mac-xlam/` packages the generated XLAM into
+a `.pkg` for Excel for Mac; see `installer/README.md`.
 
 ## License
 
