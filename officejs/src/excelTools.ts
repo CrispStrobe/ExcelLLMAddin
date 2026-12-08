@@ -270,9 +270,24 @@ function rangeFromAddress(ctx: Excel.RequestContext, address: string): Excel.Ran
 }
 
 function to2D(values: any): any[][] {
-  if (!Array.isArray(values)) return [[values]];
-  if (values.length === 0) return [[]];
-  return Array.isArray(values[0]) ? values : [values];
+  // Retain scalar and flat-row shorthand, but never send ragged or non-scalar
+  // matrices to Excel. Validate before opening a workbook context.
+  const matrix = !Array.isArray(values) ? [[values]]
+    : values.length === 0 ? []
+    : Array.isArray(values[0]) ? values : [values];
+  const cols = matrix[0]?.length ?? 0;
+  if (!matrix.every((row: unknown) => Array.isArray(row) && row.length === cols)) {
+    throw new Error("values must be rectangular.");
+  }
+  for (const row of matrix) {
+    for (const cell of row) {
+      if (cell !== null && typeof cell !== "string" && typeof cell !== "boolean" &&
+          !(typeof cell === "number" && Number.isFinite(cell))) {
+        throw new Error("cells must be scalar JSON values.");
+      }
+    }
+  }
+  return matrix;
 }
 
 async function readRange(address: string): Promise<string> {
@@ -303,10 +318,10 @@ async function listSheets(): Promise<string> {
 }
 
 async function writeRange(address: string, values: any[][]): Promise<string> {
+  const rows = values.length;
+  const cols = values[0]?.length ?? 0;
+  if (rows === 0 || cols === 0) return "No values to write.";
   return Excel.run(async (ctx) => {
-    const rows = values.length;
-    const cols = values[0]?.length ?? 0;
-    if (rows === 0 || cols === 0) return "No values to write.";
     const target = rangeFromAddress(ctx, address).getAbsoluteResizedRange(rows, cols);
     target.values = values;
     target.load("address");
