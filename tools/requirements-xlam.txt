@@ -1,0 +1,2 @@
+# MIT, pure Python; pinned to the PyPI 6.6.0 wheel (no transitive dependencies).
+pyOpenVBA==6.6.0 --hash=sha256:3c1f370d21f0c57d1f11a69d78896209a14b32da389e7c12b88016ff809b6a47
