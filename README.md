@@ -142,7 +142,9 @@ no hosting, no web server. It has near-parity with the Office.js edition:
   renamed to avoid Excel's legacy Data-Table function.)
 - **Agent** (`modAgent.bas`) — run the `RunAgent` macro; the model edits the sheet
   via native `Range` tools (read, write, formulas, formatting, sheets, charts) with approve-before-apply. With local Ollama, this is a
-  fully air-gapped AI that edits your workbook.
+  fully air-gapped AI that edits your workbook. It has the same 16 tools as the
+  Office.js agent, including the steering verbs and `run_steering`
+  (`modSteering.bas`), so the recipes in `steering/` replay here too.
 - **MCP** (`modMcp.bas`) — run `SetMcpServer` to add a remote MCP server's tools
   to the agent (best-effort JSON-RPC over HTTP; targets stateless servers).
 - Providers: the same catalog as the Office.js edition — OpenAI, Mistral, Nebius,

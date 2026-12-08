@@ -32,6 +32,7 @@ $modules = @(
     "modTasks.bas",
     "modAgent.bas",
     "modMcp.bas",
+    "modSteering.bas",
     "modMenu.bas",
     "modPane.bas",
     "frmLLMPane.frm",

@@ -101,6 +101,14 @@ Public Function RunAllTests(Optional ByVal showUI As Boolean = True) As Long
     Test_Mcp_AgentNameCollisions
     Test_Mcp_CallTool
 
+    ' --- steering recipes (modSteering) ---
+    Test_Steering_A1
+    Test_Steering_Normalize
+    Test_Steering_Rejects
+    Test_Steering_Units
+    Test_Steering_Run
+    Test_Agent_SteeringTools
+
     ' --- validation guards ---
     Test_Prompt_MissingApiKey
     GoTo Cleanup
@@ -808,6 +816,184 @@ End Sub
 Private Sub Test_Mcp_CallTool()
     InstallMock "{""jsonrpc"":""2.0"",""id"":3,""result"":{""content"":[{""type"":""text"",""text"":""result text""}]}}"
     AssertEqual "mcp/call tool text", "result text", McpCallTool("https://mcp.example/rpc", "search", New Dictionary, "")
+End Sub
+
+' ---- steering recipes -----------------------------------------------------------
+
+' Write JSON with single quotes in tests; Jq turns them into double quotes.
+Private Function Jq(ByVal src As String) As String
+    Jq = Replace(src, "'", """")
+End Function
+
+Private Sub Test_Steering_A1()
+    AssertTrue "steer/cell A1", IsA1Cell("A1")
+    AssertTrue "steer/cell absolute", IsA1Cell("$XFD$1048576")
+    AssertTrue "steer/cell row 0 rejected", Not IsA1Cell("A0")
+    AssertTrue "steer/cell 4 letters rejected", Not IsA1Cell("ABCD1")
+    AssertTrue "steer/cell range is not a cell", Not IsA1Cell("A1:B2")
+    AssertTrue "steer/range A1:D1", IsA1Range("A1:D1")
+    AssertTrue "steer/range single cell", IsA1Range("C2")
+    AssertTrue "steer/range trailing colon rejected", Not IsA1Range("A1:")
+    AssertTrue "steer/range sheet prefix rejected", Not IsA1Range("Sheet1!A1")
+End Sub
+
+Private Sub Test_Steering_Normalize()
+    Dim task As Dictionary
+    Set task = NormalizeSteeringTask(Jq("{'name':'01-format-header','ops':[" & _
+        "{'op':'format','range':'A1:D1','bold':true,'font_size':12,'fill':'FFEB9C','align':'center'}," & _
+        "{'op':'column_width','col':'B','width':18}," & _
+        "{'op':'row_height','row':1,'height':24,'unit':'px'}," & _
+        "{'op':'merge','range':'A1:B1'}," & _
+        "{'op':'set_value','sheet':' Data ','ref':'A2','value':null}]}"))
+    AssertEqual "steer/name", "01-format-header", task("name")
+    AssertEqual "steer/recalc defaults false", "False", CStr(task("recalc"))
+    AssertEqual "steer/op count", "5", CStr(task("ops").Count)
+    AssertEqual "steer/format bold", "True", CStr(task("ops")(1)("bold"))
+    AssertTrue "steer/format italic unset", IsEmpty(task("ops")(1)("italic"))
+    AssertEqual "steer/column unit defaults chars", "chars", task("ops")(2)("unit")
+    AssertEqual "steer/row unit px kept", "px", task("ops")(3)("unit")
+    AssertEqual "steer/merge centres by default", "True", CStr(task("ops")(4)("center"))
+    AssertEqual "steer/sheet trimmed", "Data", task("ops")(5)("sheet")
+    AssertTrue "steer/null value kept", IsNull(task("ops")(5)("value"))
+    AssertEqual "steer/summary", "01-format-header: 5 ops (1x format, 1x column_width, 1x row_height, 1x merge, 1x set_value)", _
+        SummarizeSteeringTask(task)
+End Sub
+
+Private Sub Test_Steering_Rejects()
+    AssertSteerRejects "{'ops':[]}", "non-empty", "empty ops"
+    AssertSteerRejects "{'ops':[{'op':'explode'}]}", "unknown op", "unknown op"
+    AssertSteerRejects "{'ops':[{'op':'set_value','ref':'A0','value':1}]}", "A1 cell", "bad cell"
+    AssertSteerRejects "{'ops':[{'op':'set_value','ref':'A1','value':[1]}]}", "scalar value", "array value"
+    AssertSteerRejects "{'ops':[{'op':'set_value','ref':'A1'}]}", "scalar value", "missing value"
+    AssertSteerRejects "{'ops':[{'op':'format','range':'A1','align':'justify'}]}", "alignment", "bad align"
+    AssertSteerRejects "{'ops':[{'op':'column_width','col':'B','width':0}]}", "positive", "zero width"
+    AssertSteerRejects "{'ops':[{'op':'column_width','col':'B2','width':5}]}", "column letter", "bad column"
+    AssertSteerRejects "{'ops':[{'op':'row_height','row':1.5,'height':5}]}", "1-based row", "fractional row"
+    AssertSteerRejects "[1,2]", "must be an object", "array task"
+End Sub
+
+Private Sub AssertSteerRejects(ByVal json As String, ByVal fragment As String, ByVal label As String)
+    Dim msg As String
+    On Error Resume Next
+    NormalizeSteeringTask Jq(json)
+    msg = Err.Description
+    On Error GoTo 0
+    AssertTrue "steer/rejects " & label & " (" & msg & ")", (InStr(msg, "steering: ") = 1 And InStr(msg, fragment) > 0)
+End Sub
+
+Private Sub Test_Steering_Units()
+    AssertEqual "steer/chars to points", "52.5", ScalarText(ColumnWidthToPoints(10))
+    AssertEqual "steer/px to points", "15", ScalarText(ColumnWidthToPoints(20, "px"))
+    AssertEqual "steer/points unchanged", "18", ScalarText(RowHeightToPoints(18))
+    AssertEqual "steer/scalar decimal is locale-free", "3.5", ScalarText(3.5)
+    AssertEqual "steer/scalar fraction", "0.25", ScalarText(0.25)
+    AssertEqual "steer/scalar bool", "true", ScalarText(True)
+End Sub
+
+Private Sub Test_Steering_Run()
+    Dim wb As Workbook, ws As Worksheet, result As String
+    On Error GoTo Failed
+    Set wb = Application.Workbooks.Add(xlWBATWorksheet)
+    Set ws = wb.Worksheets(1)
+    ws.Activate
+
+    ' 03-calc-sum in miniature: set_formula over C2:C3 must adjust per row.
+    result = RunSteeringTask(Jq("{'name':'calc','recalc':true,'ops':[" & _
+        "{'op':'set_value','ref':'A2','value':2},{'op':'set_value','ref':'B2','value':3.5}," & _
+        "{'op':'set_value','ref':'A3','value':4},{'op':'set_value','ref':'B3','value':1.25}," & _
+        "{'op':'set_formula','range':'C2:C3','formula':'A2*B2'}," & _
+        "{'op':'set_formula','range':'D4','formula':'=SUM(C2:C3)'}," & _
+        "{'op':'format','range':'A1:D1','bold':true,'number_format':'0.00','align':'right'}," & _
+        "{'op':'merge','range':'E1:F2'}," & _
+        "{'op':'column_width','col':'B','width':90,'unit':'points'}," & _
+        "{'op':'row_height','row':1,'height':24}," & _
+        "{'op':'assert','ref':'D4','equals':12}," & _
+        "{'op':'assert','ref':'C3','equals':'5'}," & _
+        "{'op':'assert','ref':'C2','equals':999}]}"))
+    AssertTrue "steer/run summary (" & Left$(result, 60) & ")", (InStr(result, "calc: 13 ops applied") = 1)
+    AssertEqual "steer/formula adjusted per row", "=A3*B3", CStr(ws.Range("C3").Formula)
+    AssertEqual "steer/sum", "12", ScalarText(ws.Range("D4").Value2)
+    AssertTrue "steer/assert ok", (InStr(result, "assert D4: expected ""12"", got ""12"" OK") > 0)
+    AssertTrue "steer/assert mismatch reported", (InStr(result, "assert C2: expected ""999"", got ""7"" MISMATCH") > 0)
+    AssertTrue "steer/bold", ws.Range("A1").Font.Bold
+    AssertEqual "steer/align", CStr(xlRight), CStr(ws.Range("D1").HorizontalAlignment)
+    AssertTrue "steer/merged", ws.Range("E1").MergeCells
+    AssertTrue "steer/column width ~90pt", (Abs(ws.Columns("B").Width - 90) < 3)
+    AssertEqual "steer/row height", "24", ScalarText(ws.Rows(1).RowHeight)
+
+    ' Validation happens before any write.
+    Dim msg As String
+    ws.Range("H1").ClearContents
+    On Error Resume Next
+    RunSteeringTask Jq("{'ops':[{'op':'set_value','ref':'H1','value':1},{'op':'explode'}]}")
+    msg = Err.Description
+    On Error GoTo Failed
+    AssertTrue "steer/invalid task rejected", (InStr(msg, "unknown op") > 0)
+    AssertTrue "steer/invalid task wrote nothing", IsEmpty(ws.Range("H1").Value2)
+
+    ' A failure while applying names the op and what already ran.
+    On Error Resume Next
+    RunSteeringTask Jq("{'ops':[{'op':'set_value','ref':'H2','value':1},{'op':'rename_sheet','from':'NoSuchSheet','to':'X'}]}")
+    msg = Err.Description
+    On Error GoTo Failed
+    AssertTrue "steer/apply failure names op (" & msg & ")", (InStr(msg, "op 1 (rename_sheet) failed") > 0)
+    AssertTrue "steer/apply failure lists applied ops", (InStr(msg, "already applied: set_value H2") > 0)
+    GoTo Cleanup
+
+Failed:
+    RecordResult "steer/run runtime error", False, CStr(Err.Number) & ": " & Err.Description
+    Resume Cleanup
+
+Cleanup:
+    On Error GoTo 0
+    If Not wb Is Nothing Then wb.Close SaveChanges:=False
+End Sub
+
+Private Sub Test_Agent_SteeringTools()
+    Dim tools As Collection, toolNames As New Dictionary, i As Long, n As Variant
+    Set tools = GetAgentTools()
+    For i = 1 To tools.Count
+        toolNames.Add CStr(tools(i)("function")("name")), True
+    Next i
+    For Each n In Array("set_number_format", "merge_cells", "unmerge_cells", "set_column_width", _
+                        "set_row_height", "recalculate", "rename_worksheet", "run_steering")
+        AssertTrue "agent/tool registered " & n, toolNames.Exists(CStr(n))
+        AssertTrue "agent/tool needs approval " & n, IsWriteTool(CStr(n))
+    Next n
+    AssertEqual "agent/16 built-in tools (parity with Office.js)", "16", CStr(tools.Count)
+
+    ' run_steering through the agent loop: queued, approved, applied.
+    Dim wb As Workbook, ws As Worksheet, mock As MockHttpClient, result As String
+    Dim savedMcpUrl As String
+    savedMcpUrl = modMcp.McpUrl
+    On Error GoTo Failed
+    modMcp.McpUrl = ""
+    Set wb = Application.Workbooks.Add(xlWBATWorksheet)
+    Set ws = wb.Worksheets(1)
+    ws.Activate
+    Set mock = InstallMock("Error: unexpected extra request")
+    mock.QueuePostResponse Jq("{'choices':[{'message':{'role':'assistant','content':null,'tool_calls':[" & _
+        "{'id':'s1','type':'function','function':{'name':'run_steering','arguments':{'task':{'name':'t','ops':[" & _
+        "{'op':'set_value','ref':'A1','value':'Title'},{'op':'merge','range':'A1:C1'}]}}}}," & _
+        "{'id':'s2','type':'function','function':{'name':'set_column_width','arguments':{'column':'B','width':'12'}}}]}}]}")
+    mock.QueuePostResponse Jq("{'choices':[{'message':{'role':'assistant','content':'done'}}]}")
+    result = RunAgentLoop("format the title", 3, "openai", "test-model", True)
+    AssertTrue "agent/run_steering queued", (InStr(result, "Queued run_steering") > 0)
+    AssertTrue "agent/run_steering applied (" & Left$(result, 200) & ")", (InStr(result, "applied run_steering -> t: 2 ops applied") > 0)
+    AssertEqual "agent/run_steering wrote", "Title", CStr(ws.Range("A1").Value2)
+    AssertTrue "agent/run_steering merged", ws.Range("A1").MergeCells
+    AssertTrue "agent/quoted number accepted", (Abs(ws.Columns("B").ColumnWidth - 12) < 0.5)
+    GoTo Cleanup
+
+Failed:
+    RecordResult "agent/steering tools runtime error", False, CStr(Err.Number) & ": " & Err.Description
+    Resume Cleanup
+
+Cleanup:
+    On Error GoTo 0
+    modMcp.McpUrl = savedMcpUrl
+    modHttp.ResetHttpClient
+    If Not wb Is Nothing Then wb.Close SaveChanges:=False
 End Sub
 
 Private Function InstallMock(ByVal response As String) As MockHttpClient

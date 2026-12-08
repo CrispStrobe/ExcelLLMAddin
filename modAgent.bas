@@ -319,12 +319,60 @@ Public Function GetAgentTools() As Collection
     props.Add "title", StrProp("optional chart title")
     t.Add ToolDef("create_chart", "Create a chart from a data range.", ObjSchema(props, ReqArr2("address", "chartType")))
 
+    ' Same vocabulary as officejs/src/excelTools.ts, so steering recipes and the
+    ' model's tool habits carry over between the two editions.
+    Set props = New Dictionary
+    props.Add "address", StrProp("A1 cell/range, optionally Sheet1!A1:B2")
+    props.Add "format", StrProp("Excel format code")
+    t.Add ToolDef("set_number_format", "Apply an Excel number format to a range, e.g. #,##0.00, 0.0%, DD.MM.YYYY.", ObjSchema(props, ReqArr2("address", "format")))
+
+    Set props = New Dictionary
+    props.Add "address", StrProp("")
+    props.Add "center", BoolProp()
+    t.Add ToolDef("merge_cells", "Merge a range into one cell; optionally centre the result (default true).", ObjSchema(props, ReqArr("address")))
+
+    Set props = New Dictionary
+    props.Add "address", StrProp("")
+    t.Add ToolDef("unmerge_cells", "Split a merged range back into individual cells.", ObjSchema(props, ReqArr("address")))
+
+    Set props = New Dictionary
+    props.Add "column", StrProp("Column letter, e.g. B")
+    props.Add "width", NumProp("")
+    props.Add "unit", StrProp("chars | points | px")
+    props.Add "sheet", StrProp("")
+    t.Add ToolDef("set_column_width", "Set a column width. Units: chars (default), points, or px.", ObjSchema(props, ReqArr2("column", "width")))
+
+    Set props = New Dictionary
+    props.Add "row", NumProp("1-based row number")
+    props.Add "height", NumProp("")
+    props.Add "unit", StrProp("points | px")
+    props.Add "sheet", StrProp("")
+    t.Add ToolDef("set_row_height", "Set a row height in points (default) or px.", ObjSchema(props, ReqArr2("row", "height")))
+
+    t.Add ToolDef("recalculate", "Force a full workbook recalculation.", ObjSchema(New Dictionary, Nothing))
+
+    Set props = New Dictionary
+    props.Add "from", StrProp("")
+    props.Add "to", StrProp("")
+    t.Add ToolDef("rename_worksheet", "Rename an existing worksheet.", ObjSchema(props, ReqArr2("from", "to")))
+
+    Set props = New Dictionary
+    Dim taskProp As New Dictionary
+    taskProp.Add "type", "object"
+    taskProp.Add "description", "The task object, or its JSON text"
+    props.Add "task", taskProp
+    t.Add ToolDef("run_steering", "Run a portable Excel steering task (the same JSON file excel-steer uses): " & _
+        "{ops:[{op:set_value|set_formula|format|merge|unmerge|column_width|row_height|add_sheet|rename_sheet|recalculate|assert, ...}]}. " & _
+        "Use it to replay a saved recipe exactly instead of issuing many separate edits.", ObjSchema(props, ReqArr("task")))
+
     Set GetAgentTools = t
 End Function
 
 Public Function IsWriteTool(fname As String) As Boolean
     Select Case fname
-        Case "write_range", "write_formula", "set_format", "add_worksheet", "create_chart": IsWriteTool = True
+        Case "write_range", "write_formula", "set_format", "add_worksheet", "create_chart", _
+             "set_number_format", "merge_cells", "unmerge_cells", "set_column_width", "set_row_height", _
+             "recalculate", "rename_worksheet", "run_steering": IsWriteTool = True
         Case Else: IsWriteTool = False
     End Select
 End Function
@@ -348,6 +396,24 @@ Private Function ExecTool(fname As String, args As Object) As String
         Case "set_format": ExecTool = Tool_SetFormat(args)
         Case "add_worksheet": ExecTool = Tool_AddWorksheet(CStr(args("name")))
         Case "create_chart": ExecTool = Tool_CreateChart(CStr(args("address")), CStr(args("chartType")), IIf(args.Exists("title"), CStr(args("title")), ""))
+        Case "set_number_format"
+            ExecTool = Tool_SetNumberFormat(ArgText(args, "address"), ArgText(args, "format"))
+        Case "merge_cells"
+            ExecTool = modSteering.MergeRange(RangeFromAddress(ArgText(args, "address")), ArgFlag(args, "center", True))
+        Case "unmerge_cells"
+            ExecTool = Tool_Unmerge(ArgText(args, "address"))
+        Case "set_column_width"
+            ExecTool = Tool_SetColumnWidth(args)
+        Case "set_row_height"
+            ExecTool = Tool_SetRowHeight(args)
+        Case "recalculate"
+            Application.CalculateFull
+            ExecTool = "Recalculated the workbook."
+        Case "rename_worksheet"
+            ExecTool = Tool_RenameWorksheet(ArgText(args, "from"), ArgText(args, "to"))
+        Case "run_steering"
+            If Not args.Exists("task") Then Err.Raise 5, "run_steering", "Missing argument: task"
+            ExecTool = modSteering.RunSteeringTask(args("task"))
         Case Else: ExecTool = "Unknown tool: " & fname
     End Select
     Exit Function
@@ -441,6 +507,106 @@ Private Function Tool_CreateChart(addr As String, chartType As String, title As 
         ch.Chart.ChartTitle.text = title
     End If
     Tool_CreateChart = "Created " & chartType & " chart from " & rng.Address(False, False)
+End Function
+
+Private Function Tool_SetNumberFormat(addr As String, fmt As String) As String
+    Dim rng As Range
+    Set rng = RangeFromAddress(addr)
+    rng.NumberFormat = fmt
+    Tool_SetNumberFormat = "Applied number format " & fmt & " to " & rng.Address(False, False)
+End Function
+
+Private Function Tool_Unmerge(addr As String) As String
+    Dim rng As Range
+    Set rng = RangeFromAddress(addr)
+    rng.UnMerge
+    Tool_Unmerge = "Unmerged " & rng.Address(False, False)
+End Function
+
+Private Function Tool_SetColumnWidth(args As Object) As String
+    Dim col As String, unit As String, widthValue As Double, sheetName As String
+    col = ArgText(args, "column")
+    widthValue = ArgNumber(args, "width")
+    If Not (widthValue > 0) Then Err.Raise 5, "set_column_width", "width must be positive."
+    unit = ArgOptional(args, "unit")
+    If unit <> "points" And unit <> "px" Then unit = "chars"
+    sheetName = ArgOptional(args, "sheet")
+    modSteering.SetColumnWidthPoints SheetOrActive(sheetName), col, widthValue, unit
+    Tool_SetColumnWidth = "Set column " & col & IIf(sheetName <> "", " on " & sheetName, "") & _
+        " to " & modSteering.ScalarText(widthValue) & " " & unit & "."
+End Function
+
+Private Function Tool_SetRowHeight(args As Object) As String
+    Dim rowNum As Double, heightValue As Double, unit As String, sheetName As String
+    rowNum = ArgNumber(args, "row")
+    If rowNum < 1 Or rowNum <> Int(rowNum) Or rowNum > 1048576 Then Err.Raise 5, "set_row_height", "row must be a 1-based row number."
+    heightValue = ArgNumber(args, "height")
+    If Not (heightValue > 0) Then Err.Raise 5, "set_row_height", "height must be positive."
+    unit = ArgOptional(args, "unit")
+    If unit <> "px" Then unit = "points"
+    sheetName = ArgOptional(args, "sheet")
+    SheetOrActive(sheetName).rows(CLng(rowNum)).RowHeight = modSteering.RowHeightToPoints(heightValue, unit)
+    Tool_SetRowHeight = "Set row " & CLng(rowNum) & IIf(sheetName <> "", " on " & sheetName, "") & _
+        " to " & modSteering.ScalarText(modSteering.RowHeightToPoints(heightValue, unit)) & " pt."
+End Function
+
+Private Function Tool_RenameWorksheet(fromName As String, toName As String) As String
+    Application.ActiveWorkbook.Worksheets(fromName).Name = toName
+    Tool_RenameWorksheet = "Renamed """ & fromName & """ to """ & toName & """."
+End Function
+
+Private Function SheetOrActive(ByVal sheetName As String) As Worksheet
+    If sheetName = "" Then
+        Set SheetOrActive = Application.ActiveSheet
+    Else
+        Set SheetOrActive = Application.ActiveWorkbook.Worksheets(sheetName)
+    End If
+End Function
+
+' -- tool argument readers: a missing or mistyped required argument is an error
+'    the model sees, never a silent default --
+
+Private Function ArgText(args As Object, ByVal key As String) As String
+    If args.Exists(key) Then
+        If Not IsObject(args(key)) Then
+            If Not IsNull(args(key)) Then ArgText = Trim$(CStr(args(key)))
+        End If
+    End If
+    If ArgText = "" Then Err.Raise 5, "agent", "Missing argument: " & key
+End Function
+
+Private Function ArgOptional(args As Object, ByVal key As String) As String
+    If Not args.Exists(key) Then Exit Function
+    If IsObject(args(key)) Then Exit Function
+    If IsNull(args(key)) Then Exit Function
+    ArgOptional = Trim$(CStr(args(key)))
+End Function
+
+Private Function ArgNumber(args As Object, ByVal key As String) As Double
+    If args.Exists(key) Then
+        If Not IsObject(args(key)) Then
+            Select Case VarType(args(key))
+                Case vbDouble, vbLong, vbInteger, vbSingle, vbCurrency, vbDecimal
+                    ArgNumber = CDbl(args(key))
+                    Exit Function
+                Case vbString
+                    ' Models sometimes quote numbers; Val is locale-independent.
+                    If Trim$(args(key)) Like "*#*" And Not Trim$(args(key)) Like "*[!0-9.+-]*" Then
+                        ArgNumber = Val(args(key))
+                        Exit Function
+                    End If
+            End Select
+        End If
+    End If
+    Err.Raise 5, "agent", "Argument must be a number: " & key
+End Function
+
+Private Function ArgFlag(args As Object, ByVal key As String, ByVal defaultValue As Boolean) As Boolean
+    ArgFlag = defaultValue
+    If Not args.Exists(key) Then Exit Function
+    If IsObject(args(key)) Then Exit Function
+    If IsNull(args(key)) Then Exit Function
+    ArgFlag = ToBool(args(key))
 End Function
 
 ' Map a loose chart-type name to an XlChartType. Column is the safe default.
@@ -642,6 +808,13 @@ Private Function BoolProp() As Object
     Dim p As New Dictionary
     p.Add "type", "boolean"
     Set BoolProp = p
+End Function
+
+Private Function NumProp(desc As String) As Object
+    Dim p As New Dictionary
+    p.Add "type", "number"
+    If desc <> "" Then p.Add "description", desc
+    Set NumProp = p
 End Function
 
 Private Function ArrProp(desc As String) As Object
