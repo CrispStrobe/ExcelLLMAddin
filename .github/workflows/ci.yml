@@ -4,6 +4,10 @@ on:
   push:
     branches: [ main ]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   officejs:
@@ -18,7 +22,7 @@ jobs:
         with:
           node-version: 20
       - name: Install
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Typecheck
         run: npm run typecheck
       - name: Unit + functional tests
@@ -26,26 +30,64 @@ jobs:
       - name: Production build
         run: npm run build
 
-  vba-tests:
-    name: VBA unit + functional tests (Windows/Excel)
-    # Requires a self-hosted Windows runner with Desktop Excel. Skipped by default
-    # so the workflow completes green on GitHub-hosted runners; set the repo
-    # variable HAS_WINDOWS_EXCEL_RUNNER=true once such a runner exists.
-    if: ${{ vars.HAS_WINDOWS_EXCEL_RUNNER == 'true' }}
-    runs-on: [self-hosted, windows, excel]
+  xlam-source:
+    name: XLAM source-only package (no Excel)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned packaging library
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r tools/requirements-xlam.txt
+      - name: Builder unit tests
+        run: python -m unittest discover -s tools/tests -v
+      - name: Rebuild and verify every VBA module
+        run: python tools/build_xlam.py
+      - name: Upload source-only add-in
+        uses: actions/upload-artifact@v4
+        with:
+          name: ExcelLLMAddin-xlam-source-${{ github.sha }}
+          path: |
+            dist/ExcelLLMAddin.xlam
+            dist/ExcelLLMAddin.build.json
+          if-no-files-found: error
 
+  vba-tests:
+    name: VBA native tests + build (private Windows/Excel runner)
+    # Do NOT attach a persistent self-hosted runner to this public repository.
+    # This optional job is for an isolated private mirror with licensed Excel;
+    # only trusted main pushes/manual runs, never PRs.
+    if: ${{ github.event.repository.private && vars.HAS_WINDOWS_EXCEL_RUNNER == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    runs-on: [self-hosted, windows, excel]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Run VBA test harness
         shell: pwsh
         run: ./tools/Run-Tests.ps1
-
+      - name: Build native Excel add-in
+        shell: pwsh
+        run: ./tools/Build-Addin.ps1 -Output "$PWD/dist/ExcelLLMAddin.xlam"
       - name: Publish test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: test-results
           path: test-results.xml
+          if-no-files-found: error
+      - name: Publish native Excel build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ExcelLLMAddin-xlam-native-${{ github.sha }}
+          path: dist/ExcelLLMAddin.xlam
+          if-no-files-found: error
 
   # Lightweight, cross-platform static checks that DON'T need Excel. These run on
   # every push on GitHub-hosted runners and catch obvious breakage fast.

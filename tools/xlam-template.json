@@ -1,0 +1,12 @@
+{
+  "template_commit": "82d13265a505ab10f51f58a920d180fb4e8e6c63",
+  "git_blobs": {
+    "ExcelLLMAddin.xlam": "0db9ac631333ae0770add7c3339d4742b6145e3f",
+    "frmLLMPane.frm": "b7f6fd63c014931382e9213bb932f8c8d20fc0e7",
+    "frmLLMPane.frx": "741f00ac8ca898293121723ba3fafbc830c732a6"
+  },
+  "renamed_modules": {
+    "Modul1": "modConfig",
+    "Modul2": "modMenu"
+  }
+}

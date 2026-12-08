@@ -1,9 +1,10 @@
 # Build & validate the VBA `.xlam` (Mac)
 
-Excel-for-Mac has no VBA-project automation, so the `.xlam` is built and validated
-by hand once (or on a Windows runner via `tools/Build-Addin.ps1`). This is the
-Mac path — it takes ~10 minutes and gives you the fully offline, feature-parity
-add-in.
+The source-only XLAM can now be packaged on Linux/macOS or hosted CI via
+`python tools/build_xlam.py` (see [XLAM_BUILD.md](XLAM_BUILD.md)). The tests
+below still require Desktop Excel. Excel for Mac lacks Windows COM/VBProject
+automation, so the manual import path is useful for refreshing the template
+or diagnosing a runtime issue. For Windows use `tools/Run-Tests.ps1`.
 
 ## 0. Import the modules (VBA editor)
 
@@ -61,6 +62,9 @@ Configure first: **Tools ▸ Macro ▸ ShowSettings** (pick provider/model/key).
 - [ ] Confirm the headless `RunAllTests(False)` agent regression applies two
       queued writes without showing a dialog; a failed next model turn must
       leave the workbook unchanged. These tests require Desktop Excel.
+- [ ] Open the exact CI-generated XLAM with macros allowed for this trusted file;
+      ensure no repair prompt, open the task pane, and run the offline tests.
+      Record its SHA-256 and Excel version.
 - [ ] (Optional) `SetMcpServer` with an MCP URL, then RunAgent again — the server's
       tools appear alongside the Excel tools
 
@@ -105,5 +109,6 @@ pwsh tools/Run-Tests.ps1
 pwsh tools/Build-Addin.ps1
 ```
 
-GitHub-hosted CI runs the Office.js suite and source sanity checks, not the VBA
-runtime suite unless `HAS_WINDOWS_EXCEL_RUNNER=true` is configured.
+GitHub-hosted CI runs the Office.js suite, source checks and source-only XLAM
+packaging. Native VBA tests run on a licensed Excel workstation or an isolated
+private Windows runner; do not enable a persistent runner on the public repo.

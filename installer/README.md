@@ -11,8 +11,8 @@ server. After install, enable it once in Excel (Tools ▸ Excel Add-ins) or
 double-click the `.xlam`.
 
 ```bash
-# Prereq: a built ExcelLLMAddin.xlam at the repo root (see "Building the .xlam").
-installer/mac-xlam/build-xlam-pkg.sh          # unsigned (local test)
+# Build the payload first (see "Building the .xlam").
+installer/mac-xlam/build-xlam-pkg.sh          # unsigned (local test; uses dist/)
 
 SIGN_IDENTITY="Developer ID Installer: Name (TEAM)" \
 AC_KEY_ID=.. AC_ISSUER_ID=.. AC_KEY_PATH=AuthKey_XXXX.p8 \
@@ -52,19 +52,27 @@ Two levels, pick per audience:
 Installs the Office.js manifest into the sideload (`wef`) folder. The add-in loads
 from the hosted origin (GitHub Pages), so it needs internet. Same `.pkg` tooling.
 
-## Building the `.xlam` (the one part that isn't automatable on Mac)
+## Building the `.xlam`
 
-A `.xlam` is compiled VBA; producing it **requires Excel**, and Excel for Mac has
-no VBA-project automation. So the `.xlam` cannot be built on Mac or on
-GitHub-hosted CI. Options:
+The hosted CI and installer workflow build a source-only XLAM with pyOpenVBA,
+without installing Excel. From the repository root:
 
-- **Windows + Excel:** `pwsh tools/Build-Addin.ps1` (imports the modules and saves
-  the `.xlam`). Repeatable; can run on a self-hosted Windows+Excel runner.
-- **One-time manual (Mac or Windows):** open Excel's VBA editor, File ▸ Import
-  each `.bas`/`.cls` (incl. `vendor/*`, `modTasks.bas`, `modAgent.bas`), then
-  Save As `.xlam`. Run `RunAllTests` to verify.
+```bash
+python -m pip install --require-hashes --only-binary=:all: -r tools/requirements-xlam.txt
+python tools/build_xlam.py
+installer/mac-xlam/build-xlam-pkg.sh
+```
 
-Once the `.xlam` exists at the repo root, the signing/notarization is CI-automated.
+- **Windows + Excel:** `pwsh tools/Run-Tests.ps1` then
+  `pwsh tools/Build-Addin.ps1 -Output dist/ExcelLLMAddin.xlam` for a native build.
+- **Manual Excel on Mac or Windows:** import the sources and form, then Save As
+  XLAM. Run `RunAllTests` to verify.
+
+The installer script uses `dist/ExcelLLMAddin.xlam` (override via `XLAM`).
+It no longer silently packages the stale template at the repository root.
+Source-only packaging, signing and notarization do not prove Excel runtime
+compatibility: smoke-test the exact candidate before public distribution.
+See [build details](../docs/XLAM_BUILD.md).
 
 ## Windows `.msi`
 

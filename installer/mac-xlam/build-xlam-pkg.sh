@@ -2,10 +2,9 @@
 # Build (and optionally sign + notarize) a macOS installer that drops the
 # self-contained, offline ExcelLLMAddin.xlam into Excel-for-Mac's add-ins folder.
 #
-# Prereq: a built XLAM at repo root (ExcelLLMAddin.xlam). Building the .xlam from
-# the .bas requires Excel (Windows via tools/Build-Addin.ps1, or a manual Mac
-# import) -- it CANNOT be produced on Mac or GitHub-hosted CI. This script only
-# wraps + signs the already-built .xlam.
+# Prereq: generated dist/ExcelLLMAddin.xlam (tools/build_xlam.py or native Excel
+# build). This script only wraps/signs that payload; it never packages the root
+# source template by default.
 #
 # Unsigned (local test):   ./build-xlam-pkg.sh
 # Signed + notarized:      SIGN_IDENTITY="Developer ID Installer: Name (TEAM)" \
@@ -19,10 +18,9 @@ IDENTIFIER="com.crispstrobe.excelllmaddin.xlam"
 OUT="$HERE/ExcelLLMAddin-Offline.pkg"
 COMPONENT="$HERE/component.pkg"
 
-XLAM="${XLAM:-$REPO/ExcelLLMAddin.xlam}"
+XLAM="${XLAM:-$REPO/dist/ExcelLLMAddin.xlam}"
 if [ ! -f "$XLAM" ]; then
-  echo "ERROR: $XLAM not found. Build the .xlam first (Windows: tools/Build-Addin.ps1,"
-  echo "       or a one-time manual import in Excel for Mac's VBA editor)."
+  echo "ERROR: $XLAM not found. Run python tools/build_xlam.py or the native Excel build first."
   exit 1
 fi
 
