@@ -73,7 +73,8 @@ Public Function RunAgentLoop(instruction As String, Optional maxSteps As Long = 
         Set assistant = ChatWithTools(messages, tools, provider, model)
         If assistant Is Nothing Then
             RunAgentLoop = log & vbLf & "Error: no/invalid response from the model."
-            GoTo ApplyPending
+            If pending.Count > 0 Then RunAgentLoop = RunAgentLoop & vbLf & "(queued changes discarded)"
+            Exit Function
         End If
 
         Dim toolCalls As Object
@@ -320,6 +321,7 @@ End Function
 Private Function Tool_WriteRange(addr As String, values As Variant) As String
     Dim arr2 As Variant
     arr2 = CollectionTo2DArray(values)
+    If IsEmpty(arr2) Then Tool_WriteRange = "No values to write.": Exit Function
     Dim rows As Long, cols As Long
     rows = UBound(arr2, 1)
     cols = UBound(arr2, 2)
@@ -436,29 +438,49 @@ End Function
 Public Function CollectionTo2DArray(v As Variant) As Variant
     Dim rows As Long, cols As Long, r As Long, c As Long
     Dim nested As Boolean
-    rows = v.Count
-    nested = False
-    If rows >= 1 Then
-        If IsObject(v(1)) Then nested = True
+    If TypeName(v) <> "Collection" Then
+        Err.Raise 5, "CollectionTo2DArray", "values must be an array."
     End If
+    rows = v.Count
+    If rows = 0 Then Exit Function
+    nested = IsObject(v(1))
 
     If nested Then
+        If TypeName(v(1)) <> "Collection" Then
+            Err.Raise 5, "CollectionTo2DArray", "values must contain arrays of cells."
+        End If
         cols = v(1).Count
+        Dim rowc As Object
+        ' Validate the entire shape before allocating or touching the worksheet.
+        For r = 1 To rows
+            If TypeName(v(r)) <> "Collection" Then
+                Err.Raise 5, "CollectionTo2DArray", "values must contain arrays of cells."
+            End If
+            Set rowc = v(r)
+            If rowc.Count <> cols Then
+                Err.Raise 5, "CollectionTo2DArray", "values must be rectangular."
+            End If
+            For c = 1 To cols
+                If IsObject(rowc(c)) Then Err.Raise 5, "CollectionTo2DArray", "cells must be scalar."
+            Next c
+        Next r
+        If cols = 0 Then Exit Function
         Dim arr() As Variant
         ReDim arr(1 To rows, 1 To cols)
         For r = 1 To rows
-            Dim rowc As Object
             Set rowc = v(r)
             For c = 1 To cols
-                If c <= rowc.Count Then arr(r, c) = rowc(c) Else arr(r, c) = ""
+                arr(r, c) = rowc(c)
             Next c
         Next r
         CollectionTo2DArray = arr
     Else
+        ' Preserve the existing single-row shorthand.
         cols = rows
         Dim a2() As Variant
         ReDim a2(1 To 1, 1 To cols)
         For c = 1 To cols
+            If IsObject(v(c)) Then Err.Raise 5, "CollectionTo2DArray", "cells must be scalar."
             a2(1, c) = v(c)
         Next c
         CollectionTo2DArray = a2
@@ -472,7 +494,9 @@ Private Function RangeValuesToJson(rng As Range) As String
     If IsArray(v) Then
         Dim r As Long, c As Long
         For r = 1 To UBound(v, 1)
-            Dim row As New Collection
+            ' Each row must have its own object; As New would reuse the collection.
+            Dim row As Collection
+            Set row = New Collection
             For c = 1 To UBound(v, 2)
                 row.Add v(r, c)
             Next c
